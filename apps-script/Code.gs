@@ -13,7 +13,7 @@ const SH = {
   RICETTE: 'Ricette',
   IMPOSTAZIONI: 'Impostazioni',
 };
-const DIARIO_COLS = 13; // A:M
+const DIARIO_COLS = 14; // A:N (N = ordine nel pasto)
 const TZ = 'Europe/Rome';
 
 /* ------------------------------------------------------------------ */
@@ -79,6 +79,8 @@ function handle_(req) {
         return json_({ ok: true, entries: withLock_(() => add_(req.entries || [])) });
       case 'update':
         return json_({ ok: true, entry: withLock_(() => update_(req)) });
+      case 'reorder':
+        return json_({ ok: true, updated: withLock_(() => reorder_(req.items || [])) });
       case 'delete':
         return json_({ ok: true, deleted: withLock_(() => delete_(req.id)) });
       case 'addFood':
@@ -250,6 +252,7 @@ function rowToEntry_(r) {
     quantita: num_(r[4]), unita: String(r[5] || ''),
     kcal: num_(r[6]), p: num_(r[7]), c: num_(r[8]), l: num_(r[9]), ins: num_(r[10]), sat: num_(r[11]),
     id: String(r[12] || ''),
+    ordine: r[13] === '' || r[13] === null || r[13] === undefined ? null : num_(r[13]),
   };
 }
 
@@ -304,12 +307,13 @@ function add_(entries) {
       date: e.date, ora: e.ora || '', pasto: e.pasto || '', alimento: food ? food.nome : String(e.alimento),
       quantita: num_(e.quantita), unita: food ? food.unita : (e.unita || ''), id: id,
       kcal: m.kcal, p: m.p, c: m.c, l: m.l, ins: m.ins, sat: m.sat,
+      ordine: e.ordine === undefined || e.ordine === null || e.ordine === '' ? null : num_(e.ordine),
     };
     result.push(entry);
     if (existing[id]) return; // già salvato (ritentativo dalla coda offline)
     existing[id] = true;
     rows.push([parseDate_(entry.date), entry.ora, entry.pasto, entry.alimento, entry.quantita, entry.unita,
-      entry.kcal, entry.p, entry.c, entry.l, entry.ins, entry.sat, id]);
+      entry.kcal, entry.p, entry.c, entry.l, entry.ins, entry.sat, id, entry.ordine === null ? '' : entry.ordine]);
   });
   if (rows.length) {
     const start = d.sheet.getLastRow() + 1;
@@ -355,7 +359,28 @@ function update_(req) {
     r[4] = newQ; r[6] = m.kcal; r[7] = m.p; r[8] = m.c; r[9] = m.l; r[10] = m.ins; r[11] = m.sat;
   }
   d.sheet.getRange(rowNum, 3, 1, 10).setValues([r.slice(2, 12)]);
+  if (req.ordine !== undefined) {
+    r[13] = req.ordine === null || req.ordine === '' ? '' : num_(req.ordine);
+    d.sheet.getRange(rowNum, 14).setValue(r[13]);
+  }
   return rowToEntry_(r);
+}
+
+/** Salva l'ordine delle voci: items = [{ id, ordine }]. Restituisce quante ne ha trovate. */
+function reorder_(items) {
+  if (!items.length) return 0;
+  const d = diarioRows_();
+  if (!d.rows.length) return 0;
+  const want = {};
+  items.forEach(it => { if (it && it.id) want[String(it.id)] = num_(it.ordine); });
+  let n = 0;
+  const col = d.rows.map(r => {
+    const id = String(r[12] || '');
+    if (id && Object.prototype.hasOwnProperty.call(want, id)) { n++; return [want[id]]; }
+    return [r[13] === undefined ? '' : r[13]];
+  });
+  if (n) d.sheet.getRange(2, 14, col.length, 1).setValues(col);
+  return n;
 }
 
 function delete_(id) {

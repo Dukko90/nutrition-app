@@ -292,3 +292,16 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 .chart .bar.over { fill: var(--danger); }
 .chart .goal.min { stroke: var(--warn); }
 .chart .goal-band { fill: var(--accent-soft); }
+
+/* Trascinamento delle voci (anche tra pasti) */
+.entry { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.entry.dragging {
+  z-index: 30; background: var(--card); border-radius: 12px; pointer-events: none;
+  box-shadow: 0 10px 28px rgba(15, 76, 69, .3); transform: scale(1.03);
+}
+.entry.placeholder {
+  border: 2px dashed var(--accent); border-radius: 12px; background: var(--accent-soft);
+  margin: 4px 8px; width: auto; padding: 0;
+}
+.drag-on main { overscroll-behavior: none; }
+.meal.drop-target { box-shadow: 0 0 0 2px var(--accent); }

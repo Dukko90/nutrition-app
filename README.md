@@ -16,7 +16,7 @@ index.html, app.js, sw.js                    apps-script/Code.gs          Nutrit
 | Scheda del foglio | Contenuto |
 |---|---|
 | Dashboard | Riepilogo del giorno (C2 = data), ripartizione per pasto, ultimi 14 giorni con grafico |
-| Diario | Una riga per alimento mangiato: data, ora, pasto, alimento, quantità, macro (valori fissati al momento dell'inserimento), ID |
+| Diario | Una riga per alimento mangiato: data, ora, pasto, alimento, quantità, macro (valori fissati al momento dell'inserimento), ID, ordine nel pasto |
 | Alimenti | Database degli alimenti: valori riferiti a "Q.tà rif." nell'unità indicata |
 | Ricette | Una riga per ricetta: porzioni e valori **per porzione**, calcolati dalle formule |
 | Ingredienti | Righe ricetta → ingrediente → quantità (della ricetta intera). Gli ingredienti non presenti in Alimenti sono evidenziati in rosso |
@@ -56,6 +56,7 @@ Repo → **Settings → Pages** → *Source*: **Deploy from a branch**, branch `
 - Gli **abituali** del pasto (da Impostazioni nel foglio) compaiono come scorciatoie, insieme agli alimenti recenti.
 - Ogni giorno l'app mostra, a quantità 0 e su sfondo rigato, gli alimenti del giorno prima (o dell'ultimo giorno registrato): tocca quelli che mangi e inserisci la quantità ("come ieri" ripropone quella del giorno prima). Sono solo un modello: nel foglio finisce soltanto ciò che registri.
 - **↻ ieri** su un pasto copia in un colpo le voci dello stesso pasto del giorno prima, con le stesse quantità.
+- **Tieni premuta una voce** e trascinala per cambiarne la posizione nel pasto, oppure lasciala in un altro pasto. L'ordine viene salvato nella colonna Ordine del Diario.
 - Tocca una voce per cambiarne quantità o pasto, o per eliminarla (c'è "Annulla"). Toccando il nome dell'alimento (✎ cambia) lo sostituisci con un altro, mantenendo giorno, pasto e ora.
 - **Impostazioni → Database alimenti** aggiunge un alimento al foglio senza metterlo nel diario; dalla ricerca puoi scegliere tra "Salva e basta" e "Salva e aggiungi".
 - **▥** nella ricerca apre il lettore di codici a barre: i valori arrivano da Open Food Facts e vanno controllati con l'etichetta prima di salvare. La lettura con la fotocamera funziona solo su Chrome (Firefox non ha l'API BarcodeDetector): su Firefox si scrive il codice EAN a mano.

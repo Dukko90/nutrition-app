@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-11-27.9';
+const APP_VERSION = '2026-11-27.12';
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
 const state = {
@@ -211,6 +211,12 @@ async function flush() {
         } else if (op.type === 'update') {
           const data = await apiPost('update', { id: op.id, ...op.patch });
           replaceEntry(data.entry.date, data.entry);
+        } else if (op.type === 'reorder') {
+          await apiPost('reorder', { items: op.items });
+          // la risposta di un aggiornamento precedente può aver riportato l'ordine vecchio
+          const byId = new Map(op.items.map(it => [it.id, it.ordine]));
+          for (const d of Object.keys(state.days)) for (const e of state.days[d]) if (byId.has(e.id)) e.ordine = byId.get(e.id);
+          store.set('days', state.days);
         } else if (op.type === 'delete') {
           await apiPost('delete', { id: op.id });
           for (const d of Object.keys(state.days)) state.days[d] = state.days[d].filter(e => e.id !== op.id);
@@ -271,8 +277,39 @@ function entriesFor(date) {
       const e = map.get(op.id);
       Object.assign(e, op.patch, op.local || {}, { pending: true });
     }
+    if (op.type === 'reorder') {
+      for (const it of op.items) if (map.has(it.id)) map.get(it.id).ordine = it.ordine;
+    }
   }
   return [...map.values()];
+}
+
+/** Voci di un pasto nell'ordine scelto (quelle senza ordine restano nell'ordine di inserimento). */
+function mealEntries(entries, pasto) {
+  return entries
+    .map((e, i) => ({ e, i }))
+    .filter(x => x.e.pasto === pasto)
+    .sort((a, b) => ((a.e.ordine ?? a.i) - (b.e.ordine ?? b.i)) || (a.i - b.i))
+    .map(x => x.e);
+}
+
+function nextOrder(date, pasto) {
+  const list = mealEntries(entriesFor(date), pasto);
+  return list.length ? Math.max(...list.map((e, i) => e.ordine ?? i)) + 1 : 0;
+}
+
+/** Salva un nuovo ordine per le voci di un pasto (ids nell'ordine voluto). */
+function setMealOrder(date, pasto, ids) {
+  const items = ids.map((id, k) => ({ id, ordine: k }));
+  const byId = new Map(items.map(it => [it.id, it.ordine]));
+  // aggiorno subito le copie locali (server e aggiunte in coda)
+  for (const e of state.days[date] || []) if (byId.has(e.id)) e.ordine = byId.get(e.id);
+  for (const op of state.outbox) if (op.type === 'add' && byId.has(op.entry.id)) op.entry.ordine = byId.get(op.entry.id);
+  // un solo riordino in coda per pasto: sostituisco quello precedente non ancora inviato
+  state.outbox = state.outbox.filter(o => !(o.type === 'reorder' && o.date === date && o.pasto === pasto));
+  queue({ type: 'reorder', date, pasto, items });
+  render();
+  flush();
 }
 
 async function loadDay(date) {
@@ -320,6 +357,7 @@ function addEntry(food, qty, pasto, date = state.date) {
     id: uid(), date, ora: date === todayStr() ? nowTime() : '', pasto,
     alimento: food.nome, quantita: Number(qty), unita: food.unita,
     kcal: r1(m.kcal), p: r1(m.p), c: r1(m.c), l: r1(m.l), ins: r1(m.ins), sat: r1(m.sat),
+    ordine: nextOrder(date, pasto),
   };
   queue({ type: 'add', entry });
   state.recent = [food.nome, ...state.recent.filter(n => n !== food.nome)].slice(0, 15);
@@ -352,6 +390,7 @@ function roundAll(m) {
 
 function updateEntry(entry, qty, pasto) {
   const patch = { quantita: Number(qty), pasto };
+  if (pasto !== entry.pasto) patch.ordine = nextOrder(entry.date, pasto);
   const food = byName.get(norm(entry.alimento));
   let local = {};
   if (food) local = roundAll(compute(food, qty));
@@ -440,7 +479,7 @@ function renderDay() {
   const meals = [...state.pasti, ...extra];
   const tmpl = templateFor(state.date, entries);
   $('#meals').innerHTML = meals.map(p => {
-    const list = entries.filter(e => e.pasto === p);
+    const list = mealEntries(entries, p);
     const ghosts = tmpl.filter(g => g.pasto === p);
     const t = sum(list);
     const real = list.map(e => `<button class="entry${e.pending ? ' pending' : ''}" data-id="${esc(e.id)}">
@@ -460,6 +499,7 @@ function renderDay() {
 
   $$('#meals .entry:not(.ghost)').forEach(b => {
     b.onclick = () => {
+      if (drag.justDropped) return;
       const e = entries.find(x => x.id === b.dataset.id);
       if (e) openEdit(e);
     };
@@ -473,8 +513,9 @@ function renderDay() {
   });
   $$('#meals .meal').forEach(card => {
     const p = card.dataset.meal;
-    $('[data-act="add"]', card).onclick = () => openAdd(p);
-    $('[data-act="repeat"]', card).onclick = () => copyMeal(p, addDays(state.date, -1));
+    const on = (act, fn) => { const b = $(`[data-act="${act}"]`, card); if (b) b.onclick = fn; };
+    on('add', () => openAdd(p));
+    on('repeat', () => copyMeal(p, addDays(state.date, -1)));
   });
 }
 
@@ -490,6 +531,8 @@ function templateFor(date, entries) {
     const prev = Object.keys(state.days).filter(d => d < date && entriesFor(d).length).sort().pop();
     if (prev) src = entriesFor(prev);
   }
+  src = state.pasti.concat([...new Set(src.map(e => e.pasto))]).flatMap(p => mealEntries(src, p))
+    .filter((e, i, a) => a.indexOf(e) === i);
   const have = new Set(entries.map(e => e.pasto + '|' + norm(e.alimento)));
   const seen = new Set();
   const out = [];
@@ -588,6 +631,128 @@ function switchView(v) {
   if (v === 'history') renderHistory();
   if (v === 'settings') renderSettings();
   $('main').scrollTop = 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Trascinamento delle voci (pressione lunga, poi trascina)            */
+/* ------------------------------------------------------------------ */
+
+const drag = { timer: null, active: false, justDropped: false };
+const LONG_PRESS_MS = 300;
+
+function setupDrag() {
+  const meals = $('#meals');
+  meals.addEventListener('pointerdown', e => {
+    const row = e.target.closest('.entry:not(.ghost)');
+    if (!row || e.button > 0 || drag.active) return;
+    drag.start = { x: e.clientX, y: e.clientY };
+    clearTimeout(drag.timer);
+    drag.timer = setTimeout(() => startDrag(row, e.clientY), LONG_PRESS_MS);
+  });
+  // se il dito si muove prima della pressione lunga, è uno scorrimento
+  window.addEventListener('pointermove', e => {
+    if (drag.active) { drag.lastY = e.clientY; moveDrag(e.clientY); return; }
+    if (drag.timer && drag.start && Math.hypot(e.clientX - drag.start.x, e.clientY - drag.start.y) > 8) {
+      clearTimeout(drag.timer); drag.timer = null;
+    }
+  });
+  const end = () => {
+    clearTimeout(drag.timer); drag.timer = null;
+    if (drag.active) endDrag();
+  };
+  window.addEventListener('pointerup', end);
+  window.addEventListener('pointercancel', end);
+  // durante il trascinamento la pagina non deve scorrere da sola
+  document.addEventListener('touchmove', e => { if (drag.active) e.preventDefault(); }, { passive: false });
+  meals.addEventListener('contextmenu', e => { if (drag.active || drag.timer) e.preventDefault(); });
+}
+
+function startDrag(row, y) {
+  drag.timer = null;
+  drag.active = true;
+  drag.row = row;
+  drag.fromMeal = row.closest('.meal').dataset.meal;
+  const r = row.getBoundingClientRect();
+  drag.offset = y - r.top;
+  // segnaposto al posto della voce, che diventa "flottante" e segue il dito
+  const ph = document.createElement('div');
+  ph.className = 'entry placeholder';
+  ph.style.height = r.height + 'px';
+  row.parentNode.insertBefore(ph, row);
+  drag.ph = ph;
+  Object.assign(row.style, { position: 'fixed', left: r.left + 'px', width: r.width + 'px', top: r.top + 'px', margin: 0 });
+  row.classList.add('dragging');
+  document.body.classList.add('drag-on');
+  if (navigator.vibrate) navigator.vibrate(25);
+  drag.lastY = y;
+  autoScroll();
+}
+
+function moveDrag(y) {
+  drag.row.style.top = (y - drag.offset) + 'px';
+  // pasto sotto il dito (o il più vicino)
+  const cards = $$('#meals .meal');
+  let card = cards.find(c => { const r = c.getBoundingClientRect(); return y >= r.top && y <= r.bottom; });
+  if (!card) {
+    card = cards.reduce((best, c) => {
+      const r = c.getBoundingClientRect();
+      const d = Math.min(Math.abs(y - r.top), Math.abs(y - r.bottom));
+      return !best || d < best.d ? { c, d } : best;
+    }, null).c;
+  }
+  cards.forEach(c => c.classList.toggle('drop-target', c === card && c.dataset.meal !== drag.fromMeal));
+  // posizione tra le voci di quel pasto
+  const rows = $$('.entry:not(.ghost):not(.dragging):not(.placeholder)', card);
+  let ref = rows.find(r => { const b = r.getBoundingClientRect(); return y < b.top + b.height / 2; });
+  if (!ref) ref = $('.entry.ghost', card) || $('.meal-empty', card) || null;
+  if (ref ? drag.ph.nextSibling !== ref || drag.ph.parentNode !== card : drag.ph.parentNode !== card || drag.ph.nextSibling) {
+    card.insertBefore(drag.ph, ref);
+  }
+  const empty = $('.meal-empty', card);
+  $$('#meals .meal-empty').forEach(m => { m.hidden = m === empty; });
+}
+
+function autoScroll() {
+  if (!drag.active) return;
+  const main = $('main'), mr = main.getBoundingClientRect(), y = drag.lastY;
+  const edge = 70;
+  let v = 0;
+  if (y < mr.top + edge) v = -Math.ceil((mr.top + edge - y) / 6);
+  else if (y > mr.bottom - edge) v = Math.ceil((y - (mr.bottom - edge)) / 6);
+  if (v) { main.scrollTop += v; moveDrag(y); }
+  requestAnimationFrame(autoScroll);
+}
+
+function endDrag() {
+  drag.active = false;
+  drag.justDropped = true;
+  setTimeout(() => { drag.justDropped = false; }, 350);
+  document.body.classList.remove('drag-on');
+  const card = drag.ph.parentNode.closest('.meal');
+  const toMeal = card.dataset.meal;
+  const id = drag.row.dataset.id;
+  // nuovo ordine del pasto di destinazione, con la voce al posto del segnaposto
+  const ids = [];
+  for (const el of $$('.entry:not(.ghost)', card)) {
+    if (el === drag.ph) ids.push(id);
+    else if (!el.classList.contains('dragging')) ids.push(el.dataset.id);
+  }
+  const before = mealEntries(entriesFor(state.date), toMeal).map(e => e.id);
+  if (toMeal !== drag.fromMeal) {
+    changeMeal(id, toMeal);
+    setMealOrder(state.date, toMeal, ids);
+    toast(`Spostato in ${toMeal}`);
+  } else if (ids.join() !== before.join()) {
+    setMealOrder(state.date, toMeal, ids);
+  } else {
+    render();
+  }
+}
+
+/** Sposta una voce in un altro pasto (stessa quantità). */
+function changeMeal(id, pasto) {
+  for (const e of state.days[state.date] || []) if (e.id === id) e.pasto = pasto;
+  queue({ type: 'update', id, patch: { pasto }, local: {} });
 }
 
 /* ------------------------------------------------------------------ */
@@ -786,6 +951,7 @@ function swapEntry(old, food, qty) {
   const entry = {
     id: uid(), date: old.date, ora: old.ora || '', pasto: old.pasto,
     alimento: food.nome, quantita: Number(qty), unita: food.unita, ...m,
+    ordine: old.ordine ?? null,
   };
   queue({ type: 'delete', id: old.id });
   queue({ type: 'add', entry });
@@ -932,6 +1098,7 @@ function setDate(d) {
 }
 
 function bind() {
+  setupDrag();
   $('#prevDay').onclick = () => setDate(addDays(state.date, -1));
   $('#nextDay').onclick = () => setDate(addDays(state.date, 1));
   $('#dateLabel').onclick = () => setDate(todayStr());
