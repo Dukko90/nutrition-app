@@ -54,7 +54,8 @@ Repo → **Settings → Pages** → *Source*: **Deploy from a branch**, branch `
 
 - **+** apre la ricerca: scegli il pasto, cerca (accenti e maiuscole non contano), tocca un risultato, imposta la quantità.
 - Gli **abituali** del pasto (da Impostazioni nel foglio) compaiono come scorciatoie, insieme agli alimenti recenti.
-- **↻ ieri** su un pasto copia le voci dello stesso pasto del giorno prima.
+- Ogni giorno l'app mostra, a quantità 0 e su sfondo rigato, gli alimenti del giorno prima (o dell'ultimo giorno registrato): tocca quelli che mangi e inserisci la quantità ("come ieri" ripropone quella del giorno prima). Sono solo un modello: nel foglio finisce soltanto ciò che registri.
+- **↻ ieri** su un pasto copia in un colpo le voci dello stesso pasto del giorno prima, con le stesse quantità.
 - Tocca una voce per cambiarne quantità o pasto, o per eliminarla (c'è "Annulla"). Toccando il nome dell'alimento (✎ cambia) lo sostituisci con un altro, mantenendo giorno, pasto e ora.
 - **Impostazioni → Database alimenti** aggiunge un alimento al foglio senza metterlo nel diario; dalla ricerca puoi scegliere tra "Salva e basta" e "Salva e aggiungi".
 - **▥** nella ricerca apre il lettore di codici a barre: i valori arrivano da Open Food Facts e vanno controllati con l'etichetta prima di salvare. La lettura con la fotocamera funziona solo su Chrome (Firefox non ha l'API BarcodeDetector): su Firefox si scrive il codice EAN a mano.

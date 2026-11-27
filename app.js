@@ -24,7 +24,7 @@ const store = {
 /* Stato                                                               */
 /* ------------------------------------------------------------------ */
 
-const APP_VERSION = '2026-11-27.7';
+const APP_VERSION = '2026-11-27.8';
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
 const state = {
@@ -248,7 +248,7 @@ async function loadDay(date) {
     const data = await apiGet('day', { date });
     state.days[date] = data.entries;
     store.set('days', trimDays(state.days));
-    if (date === state.date) render();
+    if (date === state.date || date === addDays(state.date, -1)) render();
   } catch (err) {
     if (err instanceof ServerError) toast(err.message);
   }
@@ -395,26 +395,37 @@ function renderDay() {
   const known = new Set(state.pasti);
   const extra = [...new Set(entries.map(e => e.pasto).filter(p => p && !known.has(p)))];
   const meals = [...state.pasti, ...extra];
+  const tmpl = templateFor(state.date, entries);
   $('#meals').innerHTML = meals.map(p => {
     const list = entries.filter(e => e.pasto === p);
+    const ghosts = tmpl.filter(g => g.pasto === p);
     const t = sum(list);
-    const rows = list.length
-      ? list.map(e => `<button class="entry${e.pending ? ' pending' : ''}" data-id="${esc(e.id)}">
+    const real = list.map(e => `<button class="entry${e.pending ? ' pending' : ''}" data-id="${esc(e.id)}">
           <div class="nm"><div>${esc(e.alimento)}</div><div class="q">${fmt(e.quantita, e.quantita % 1 ? 1 : 0)} ${esc(e.unita)}${e.ora ? ' · ' + esc(e.ora) : ''}</div></div>
-          <span class="k">${fmt(e.kcal)}</span></button>`).join('')
-      : `<div class="meal-empty">Vuoto</div>`;
+          <span class="k">${fmt(e.kcal)}</span></button>`).join('');
+    const ghost = ghosts.map(g => `<button class="entry ghost" data-gn="${esc(g.alimento)}" data-gq="${g.quantita}">
+          <div class="nm"><div>${esc(g.alimento)}</div><div class="q">0 ${esc(g.unita)} · ieri ${fmt(g.quantita, g.quantita % 1 ? 1 : 0)}</div></div>
+          <span class="k">0</span></button>`).join('');
+    const rows = real + ghost || `<div class="meal-empty">Vuoto</div>`;
     return `<div class="card meal" data-meal="${esc(p)}">
       <div class="meal-head"><h3>${esc(p)}</h3><span class="kc">${list.length ? fmt(t.kcal) + ' kcal' : ''}</span>
         <button class="mini" data-act="repeat" title="Copia da ieri">↻ ieri</button>
         <button class="mini" data-act="add">+</button></div>
       ${rows}</div>`;
   }).join('');
-  $('#emptyHint').hidden = entries.length > 0;
+  $('#emptyHint').hidden = entries.length > 0 || tmpl.length > 0;
 
-  $$('#meals .entry').forEach(b => {
+  $$('#meals .entry:not(.ghost)').forEach(b => {
     b.onclick = () => {
       const e = entries.find(x => x.id === b.dataset.id);
       if (e) openEdit(e);
+    };
+  });
+  $$('#meals .entry.ghost').forEach(b => {
+    b.onclick = () => {
+      const food = byName.get(norm(b.dataset.gn));
+      if (!food) { toast(`${b.dataset.gn} non è più nel catalogo`); return; }
+      openQty(food, b.closest('.meal').dataset.meal, null, null, null, Number(b.dataset.gq));
     };
   });
   $$('#meals .meal').forEach(card => {
@@ -422,6 +433,30 @@ function renderDay() {
     $('[data-act="add"]', card).onclick = () => openAdd(p);
     $('[data-act="repeat"]', card).onclick = () => copyMeal(p, addDays(state.date, -1));
   });
+}
+
+/**
+ * Modello del giorno: gli alimenti del giorno precedente (o dell'ultimo giorno
+ * registrato prima di questo), a quantità 0. Solo per oggi; niente righe nel foglio.
+ * Spariscono man mano che li registri.
+ */
+function templateFor(date, entries) {
+  if (date !== todayStr()) return [];
+  let src = entriesFor(addDays(date, -1));
+  if (!src.length) {
+    const prev = Object.keys(state.days).filter(d => d < date && entriesFor(d).length).sort().pop();
+    if (prev) src = entriesFor(prev);
+  }
+  const have = new Set(entries.map(e => e.pasto + '|' + norm(e.alimento)));
+  const seen = new Set();
+  const out = [];
+  for (const e of src) {
+    const k = e.pasto + '|' + norm(e.alimento);
+    if (have.has(k) || seen.has(k)) continue;
+    seen.add(k);
+    out.push({ pasto: e.pasto, alimento: e.alimento, unita: e.unita, quantita: e.quantita });
+  }
+  return out;
 }
 
 async function renderHistory() {
@@ -606,11 +641,11 @@ function quickSteps(unit) {
   return [-0.5, 0.5, 1];
 }
 
-function openQty(food, meal, presetQty = null, entry = null, replace = null) {
+function openQty(food, meal, presetQty = null, entry = null, replace = null, hint = null) {
   if (!food && !entry) { toast('Alimento non trovato nel catalogo'); return; }
   const unit = food ? food.unita : entry.unita;
   const name = food ? food.nome : entry.alimento;
-  let qty = entry ? entry.quantita : (presetQty ?? (food.qta >= 50 ? 100 : food.qta));
+  let qty = entry ? entry.quantita : hint !== null ? '' : (presetQty ?? (food.qta >= 50 ? 100 : food.qta));
   let pasto = entry ? entry.pasto : meal;
   const steps = quickSteps(unit);
   openSheet(`
@@ -632,7 +667,10 @@ function openQty(food, meal, presetQty = null, entry = null, replace = null) {
   `, body => {
     const input = $('#qty', body);
     const presets = ['g', 'ml'].includes(unit) ? [30, 50, 80, 100, 150, 200, 250] : [0.5, 1, 1.5, 2, 3];
-    $('#presets', body).innerHTML = presets.map(p => `<button class="chip" data-v="${p}">${fmt(p, p % 1 ? 1 : 0)} ${esc(unit)}</button>`).join('');
+    $('#presets', body).innerHTML =
+      (hint ? `<button class="chip fav" data-v="${hint}">come ieri · ${fmt(hint, hint % 1 ? 1 : 0)} ${esc(unit)}</button>` : '') +
+      presets.map(p => `<button class="chip" data-v="${p}">${fmt(p, p % 1 ? 1 : 0)} ${esc(unit)}</button>`).join('');
+    if (hint) input.placeholder = '0';
     const upd = () => {
       qty = Number(String(input.value).replace(',', '.')) || 0;
       let m;
@@ -841,6 +879,7 @@ function setDate(d) {
   state.date = d;
   render();
   loadDay(d);
+  if (d === todayStr()) loadDay(addDays(d, -1));
 }
 
 function bind() {
@@ -868,6 +907,7 @@ function bind() {
       $('#cfgStatus').textContent = `Collegato a "${data.sheet}".`;
       await loadCatalog(true);
       await loadDay(state.date);
+      await loadDay(addDays(state.date, -1));
       flush();
       renderSettings();
     } catch (err) {
@@ -898,6 +938,7 @@ function bind() {
     render();
     flush();
     loadDay(state.date);
+    if (state.date === todayStr()) loadDay(addDays(state.date, -1));
   });
 }
 
@@ -949,6 +990,7 @@ async function init() {
   const at = store.get('catalogAt', 0);
   if (!state.foods.length || Date.now() - at > 6 * 3600 * 1000) loadCatalog();
   loadDay(state.date);
+  loadDay(addDays(state.date, -1));
   flush();
 }
 
