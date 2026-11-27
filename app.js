@@ -497,11 +497,11 @@ function switchView(v) {
   ['day', 'history', 'settings'].forEach(x => { $('#view-' + x).hidden = x !== v; });
   $$('.tabbar button').forEach(b => b.classList.toggle('on', b.dataset.view === v));
   $('#fab').hidden = v !== 'day';
-  $('.topbar').style.visibility = v === 'day' ? 'visible' : 'hidden';
+  $('.topbar').style.display = v === 'day' ? '' : 'none';
   if (v === 'day') render();
   if (v === 'history') renderHistory();
   if (v === 'settings') renderSettings();
-  window.scrollTo({ top: 0 });
+  $('main').scrollTop = 0;
 }
 
 /* ------------------------------------------------------------------ */

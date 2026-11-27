@@ -32,15 +32,19 @@
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-html, body { margin: 0; }
+/* Struttura da app: barre ferme, scorre solo il contenuto in mezzo.
+   Evita che l'effetto elastico di Chrome Android nasconda le barre fisse. */
+html, body { margin: 0; height: 100%; overflow: hidden; }
 body {
   font-family: Roboto, system-ui, -apple-system, "Segoe UI", sans-serif;
   background: var(--bg);
   color: var(--text);
   font-size: 15px;
   line-height: 1.4;
-  padding-bottom: calc(76px + var(--safe-b));
-  overscroll-behavior-y: contain;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
 }
 button { font: inherit; color: inherit; cursor: pointer; }
 input, select { font: inherit; color: inherit; }
@@ -48,7 +52,7 @@ input, select { font: inherit; color: inherit; }
 
 /* Top bar */
 .topbar {
-  position: sticky; top: 0; z-index: 10;
+  position: relative; flex: none; z-index: 10;
   display: flex; align-items: center; justify-content: center; gap: 8px;
   padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 10px;
   background: var(--teal); color: #fff;
@@ -68,7 +72,11 @@ input, select { font: inherit; color: inherit; }
 .sync-dot.pending { background: #FBBF24; }
 .sync-dot.offline { background: #F87171; }
 
-main { max-width: 560px; margin: 0 auto; padding: 12px; }
+main {
+  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 
 .card {
   background: var(--card); border-radius: var(--radius); box-shadow: var(--shadow);
@@ -128,7 +136,7 @@ main { max-width: 560px; margin: 0 auto; padding: 12px; }
   box-shadow: 0 6px 18px rgba(20, 121, 107, .35);
 }
 .tabbar {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: 15;
+  position: relative; flex: none; z-index: 15;
   display: flex; background: var(--card); border-top: 1px solid var(--line);
   padding-bottom: var(--safe-b);
 }
