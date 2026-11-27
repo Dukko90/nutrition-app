@@ -46,9 +46,9 @@ Repo → **Settings → Pages** → *Source*: **Deploy from a branch**, branch `
 
 ### 3. Sul telefono
 
-1. Apri l'indirizzo con Chrome.
+1. Apri l'indirizzo con Firefox o Chrome.
 2. Nella schermata **Impostazioni** incolla URL dello script e token → **Salva e prova**.
-3. Menu di Chrome → **Aggiungi a schermata Home** (o "Installa app").
+3. Menu del browser → **Aggiungi alla schermata principale** (Firefox) o **Aggiungi a schermata Home** / "Installa app" (Chrome).
 
 ## Uso
 
@@ -56,7 +56,7 @@ Repo → **Settings → Pages** → *Source*: **Deploy from a branch**, branch `
 - Gli **abituali** del pasto (da Impostazioni nel foglio) compaiono come scorciatoie, insieme agli alimenti recenti.
 - **↻ ieri** su un pasto copia le voci dello stesso pasto del giorno prima.
 - Tocca una voce per cambiarne quantità o pasto, o per eliminarla (c'è "Annulla").
-- **▥** nella ricerca apre il lettore di codici a barre: i valori arrivano da Open Food Facts e vanno controllati con l'etichetta prima di salvare.
+- **▥** nella ricerca apre il lettore di codici a barre: i valori arrivano da Open Food Facts e vanno controllati con l'etichetta prima di salvare. La lettura con la fotocamera funziona solo su Chrome (Firefox non ha l'API BarcodeDetector): su Firefox si scrive il codice EAN a mano.
 - Il pallino in alto a destra: verde = sincronizzato, giallo = modifiche in coda, rosso = offline.
 
 ## Aggiornare il backend
