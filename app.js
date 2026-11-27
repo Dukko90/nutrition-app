@@ -1,0 +1,861 @@
+// Nutrition Panel - PWA collegata al foglio Google tramite Apps Script.
+// Nessuna dipendenza: tutto lo stato vive in localStorage e nel foglio.
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+
+/* ------------------------------------------------------------------ */
+/* Storage                                                             */
+/* ------------------------------------------------------------------ */
+
+const store = {
+  get(key, fallback) {
+    try {
+      const v = localStorage.getItem('np:' + key);
+      return v === null ? fallback : JSON.parse(v);
+    } catch { return fallback; }
+  },
+  set(key, value) {
+    try { localStorage.setItem('np:' + key, JSON.stringify(value)); } catch { /* quota o modalità privata */ }
+  },
+};
+
+/* ------------------------------------------------------------------ */
+/* Stato                                                               */
+/* ------------------------------------------------------------------ */
+
+const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
+
+const state = {
+  cfg: store.get('cfg', { url: '', token: '' }),
+  foods: store.get('foods', []),
+  pasti: store.get('pasti', DEFAULT_PASTI),
+  preferiti: store.get('preferiti', []),
+  obiettivi: store.get('obiettivi', { kcal: 0, p: 0, c: 0, l: 0 }),
+  days: store.get('days', {}),          // { 'YYYY-MM-DD': [entry, ...] } dal server
+  outbox: store.get('outbox', []),      // operazioni in attesa
+  recent: store.get('recent', []),      // nomi usati di recente
+  date: todayStr(),
+  view: 'day',
+  histDays: 14,
+  syncing: false,
+};
+let byName = indexFoods(state.foods);
+
+function indexFoods(foods) {
+  const m = new Map();
+  foods.forEach(f => m.set(norm(f.nome), f));
+  return m;
+}
+
+/* ------------------------------------------------------------------ */
+/* Utilità                                                             */
+/* ------------------------------------------------------------------ */
+
+function pad(n) { return String(n).padStart(2, '0'); }
+function todayStr() { return dateStr(new Date()); }
+function dateStr(d) { return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
+function parseDate(s) { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); }
+function addDays(s, n) { const d = parseDate(s); d.setDate(d.getDate() + n); return dateStr(d); }
+function nowTime() { const d = new Date(); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; }
+function norm(s) {
+  return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
+}
+function uid() {
+  return (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+}
+function r1(n) { return Math.round((n || 0) * 10) / 10; }
+function fmt(n, dec = 0) {
+  return (n || 0).toLocaleString('it-IT', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+}
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function prettyDate(s) {
+  const t = todayStr();
+  if (s === t) return 'Oggi';
+  if (s === addDays(t, -1)) return 'Ieri';
+  if (s === addDays(t, 1)) return 'Domani';
+  return parseDate(s).toLocaleDateString('it-IT', { weekday: 'short', day: 'numeric', month: 'short' });
+}
+function compute(food, qty) {
+  const f = (Number(qty) || 0) / (food.qta || 1);
+  return {
+    kcal: food.kcal * f, p: food.p * f, c: food.c * f, l: food.l * f,
+    ins: (food.ins || 0) * f, sat: (food.sat || 0) * f,
+  };
+}
+function sum(entries) {
+  return entries.reduce((a, e) => ({
+    kcal: a.kcal + (e.kcal || 0), p: a.p + (e.p || 0), c: a.c + (e.c || 0), l: a.l + (e.l || 0),
+  }), { kcal: 0, p: 0, c: 0, l: 0 });
+}
+function defaultMeal() {
+  const h = new Date().getHours();
+  const want = h < 11 ? 'Colazione' : h < 15 ? 'Pasto 1' : h < 19 ? 'Varie' : 'Pasto 2';
+  return state.pasti.includes(want) ? want : state.pasti[0];
+}
+
+let toastTimer;
+function toast(msg, action) {
+  const t = $('#toast');
+  t.innerHTML = esc(msg) + (action ? ` <button>${esc(action.label)}</button>` : '');
+  t.hidden = false;
+  if (action) $('button', t).onclick = () => { t.hidden = true; action.fn(); };
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, action ? 5000 : 2800);
+}
+
+/* ------------------------------------------------------------------ */
+/* API                                                                 */
+/* ------------------------------------------------------------------ */
+
+function configured() { return Boolean(state.cfg.url && state.cfg.token); }
+
+async function apiGet(action, params = {}) {
+  const qs = new URLSearchParams({ action, token: state.cfg.token, ...params });
+  const res = await fetch(`${state.cfg.url}?${qs}`, { method: 'GET', redirect: 'follow' });
+  return parse(res);
+}
+
+async function apiPost(action, body = {}) {
+  const res = await fetch(state.cfg.url, {
+    method: 'POST',
+    redirect: 'follow',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // niente preflight CORS
+    body: JSON.stringify({ ...body, action, token: state.cfg.token }),
+  });
+  return parse(res);
+}
+
+class ServerError extends Error {}
+
+async function parse(res) {
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  let data;
+  try { data = await res.json(); } catch { throw new ServerError('Risposta non valida dallo script (URL corretto?)'); }
+  if (!data.ok) throw new ServerError(data.error || 'Errore sconosciuto');
+  return data;
+}
+
+/* ------------------------------------------------------------------ */
+/* Sincronizzazione                                                    */
+/* ------------------------------------------------------------------ */
+
+function saveOutbox() { store.set('outbox', state.outbox); updateSyncDot(); }
+
+function queue(op) {
+  // Accorpa le operazioni sulla stessa voce ancora in coda.
+  if (op.type === 'delete') {
+    const i = state.outbox.findIndex(o => o.type === 'add' && o.entry.id === op.id);
+    if (i >= 0) {
+      state.outbox.splice(i, 1);
+      state.outbox = state.outbox.filter(o => !(o.type === 'update' && o.id === op.id));
+      saveOutbox();
+      return;
+    }
+  }
+  if (op.type === 'update') {
+    const add = state.outbox.find(o => o.type === 'add' && o.entry.id === op.id);
+    if (add) { Object.assign(add.entry, op.patch); saveOutbox(); return; }
+  }
+  state.outbox.push(op);
+  saveOutbox();
+}
+
+async function flush() {
+  if (state.syncing || !configured() || !state.outbox.length || !navigator.onLine) { updateSyncDot(); return; }
+  state.syncing = true;
+  updateSyncDot();
+  try {
+    while (state.outbox.length) {
+      const op = state.outbox[0];
+      try {
+        if (op.type === 'add') {
+          const data = await apiPost('add', { entries: [op.entry] });
+          replaceEntry(op.entry.date, data.entries[0]);
+        } else if (op.type === 'update') {
+          const data = await apiPost('update', { id: op.id, ...op.patch });
+          replaceEntry(data.entry.date, data.entry);
+        } else if (op.type === 'delete') {
+          await apiPost('delete', { id: op.id });
+          for (const d of Object.keys(state.days)) state.days[d] = state.days[d].filter(e => e.id !== op.id);
+          store.set('days', state.days);
+        }
+        state.outbox.shift();
+        saveOutbox();
+      } catch (err) {
+        if (err instanceof ServerError) {
+          // Il server ha rifiutato l'operazione: la scarto per non bloccare la coda.
+          state.outbox.shift();
+          saveOutbox();
+          toast('Non salvato: ' + err.message);
+        } else {
+          break; // rete assente: riprovo più tardi
+        }
+      }
+    }
+  } finally {
+    state.syncing = false;
+    updateSyncDot();
+    render();
+  }
+}
+
+function replaceEntry(date, entry) {
+  const list = state.days[date] || (state.days[date] = []);
+  const i = list.findIndex(e => e.id === entry.id);
+  if (i >= 0) list[i] = entry; else list.push(entry);
+  store.set('days', trimDays(state.days));
+}
+
+function trimDays(days) {
+  const keys = Object.keys(days).sort();
+  while (keys.length > 60) delete days[keys.shift()];
+  return days;
+}
+
+function updateSyncDot() {
+  const dot = $('#syncDot');
+  dot.className = 'sync-dot' + (!navigator.onLine ? ' offline' : state.outbox.length || state.syncing ? ' pending' : '');
+  const qi = $('#queueInfo');
+  if (qi) {
+    qi.textContent = state.outbox.length
+      ? `${state.outbox.length} modifiche in attesa di essere inviate al foglio.`
+      : 'Tutto sincronizzato.';
+  }
+}
+
+/** Voci da mostrare per un giorno: server + aggiunte in coda - eliminazioni in coda. */
+function entriesFor(date) {
+  const base = (state.days[date] || []).map(e => ({ ...e }));
+  const map = new Map(base.map(e => [e.id, e]));
+  for (const op of state.outbox) {
+    if (op.type === 'add' && op.entry.date === date) map.set(op.entry.id, { ...op.entry, pending: true });
+    if (op.type === 'delete') map.delete(op.id);
+    if (op.type === 'update' && map.has(op.id)) {
+      const e = map.get(op.id);
+      Object.assign(e, op.patch, op.local || {}, { pending: true });
+    }
+  }
+  return [...map.values()];
+}
+
+async function loadDay(date) {
+  if (!configured()) return;
+  try {
+    const data = await apiGet('day', { date });
+    state.days[date] = data.entries;
+    store.set('days', trimDays(state.days));
+    if (date === state.date) render();
+  } catch (err) {
+    if (err instanceof ServerError) toast(err.message);
+  }
+}
+
+async function loadCatalog(showToast = false) {
+  if (!configured()) return false;
+  try {
+    const data = await apiGet('bootstrap');
+    state.foods = data.foods;
+    state.pasti = data.pasti.length ? data.pasti : DEFAULT_PASTI;
+    state.preferiti = data.preferiti;
+    state.obiettivi = data.obiettivi;
+    byName = indexFoods(state.foods);
+    store.set('foods', state.foods);
+    store.set('pasti', state.pasti);
+    store.set('preferiti', state.preferiti);
+    store.set('obiettivi', state.obiettivi);
+    store.set('catalogAt', Date.now());
+    if (showToast) toast(`Catalogo aggiornato: ${state.foods.length} voci`);
+    render();
+    return true;
+  } catch (err) {
+    if (showToast || err instanceof ServerError) toast('Catalogo: ' + err.message);
+    return false;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Azioni sul diario                                                   */
+/* ------------------------------------------------------------------ */
+
+function addEntry(food, qty, pasto, date = state.date) {
+  const m = compute(food, qty);
+  const entry = {
+    id: uid(), date, ora: date === todayStr() ? nowTime() : '', pasto,
+    alimento: food.nome, quantita: Number(qty), unita: food.unita,
+    kcal: r1(m.kcal), p: r1(m.p), c: r1(m.c), l: r1(m.l), ins: r1(m.ins), sat: r1(m.sat),
+  };
+  queue({ type: 'add', entry });
+  state.recent = [food.nome, ...state.recent.filter(n => n !== food.nome)].slice(0, 15);
+  store.set('recent', state.recent);
+  render();
+  flush();
+  return entry;
+}
+
+function deleteEntry(entry) {
+  queue({ type: 'delete', id: entry.id });
+  render();
+  flush();
+  toast(`${entry.alimento} eliminato`, {
+    label: 'Annulla',
+    fn: () => {
+      const food = byName.get(norm(entry.alimento));
+      const copy = { ...entry, id: uid(), pending: undefined };
+      if (food) Object.assign(copy, roundAll(compute(food, entry.quantita)));
+      queue({ type: 'add', entry: copy });
+      render();
+      flush();
+    },
+  });
+}
+
+function roundAll(m) {
+  return { kcal: r1(m.kcal), p: r1(m.p), c: r1(m.c), l: r1(m.l), ins: r1(m.ins), sat: r1(m.sat) };
+}
+
+function updateEntry(entry, qty, pasto) {
+  const patch = { quantita: Number(qty), pasto };
+  const food = byName.get(norm(entry.alimento));
+  let local = {};
+  if (food) local = roundAll(compute(food, qty));
+  else if (entry.quantita) {
+    const f = qty / entry.quantita;
+    local = roundAll({ kcal: entry.kcal * f, p: entry.p * f, c: entry.c * f, l: entry.l * f, ins: (entry.ins || 0) * f, sat: (entry.sat || 0) * f });
+  }
+  // aggiorno subito anche la copia locale
+  const list = state.days[entry.date] || [];
+  const i = list.findIndex(e => e.id === entry.id);
+  if (i >= 0) Object.assign(list[i], patch, local);
+  queue({ type: 'update', id: entry.id, patch, local });
+  render();
+  flush();
+}
+
+async function copyMeal(pasto, fromDate) {
+  if (!state.days[fromDate] && configured()) await loadDay(fromDate);
+  const src = entriesFor(fromDate).filter(e => e.pasto === pasto);
+  if (!src.length) { toast(`Nessuna voce in ${pasto} ${prettyDate(fromDate).toLowerCase()}`); return; }
+  src.forEach(e => {
+    const food = byName.get(norm(e.alimento));
+    if (food) addEntry(food, e.quantita, pasto);
+    else {
+      queue({ type: 'add', entry: { ...e, id: uid(), date: state.date, pending: undefined } });
+    }
+  });
+  render();
+  flush();
+  toast(`${src.length} voci copiate in ${pasto}`);
+}
+
+/* ------------------------------------------------------------------ */
+/* Render                                                              */
+/* ------------------------------------------------------------------ */
+
+function render() {
+  $('#dateLabel').textContent = prettyDate(state.date) + (state.date === todayStr() ? '' : ' ↺');
+  $('#dateLabel').title = parseDate(state.date).toLocaleDateString('it-IT', { dateStyle: 'full' });
+  if (state.view === 'day') renderDay();
+  updateSyncDot();
+}
+
+function renderDay() {
+  const entries = entriesFor(state.date);
+  const tot = sum(entries);
+  const g = state.obiettivi;
+
+  // Anello kcal
+  const C = 326.7;
+  const ratio = g.kcal ? tot.kcal / g.kcal : 0;
+  const ring = $('#ringFg');
+  ring.style.strokeDashoffset = String(C * (1 - Math.min(ratio, 1)));
+  ring.classList.toggle('over', ratio > 1.05);
+  $('#kcalNow').textContent = fmt(tot.kcal);
+  $('#kcalSub').textContent = g.kcal
+    ? (g.kcal - tot.kcal >= 0 ? `restano ${fmt(g.kcal - tot.kcal)}` : `+${fmt(tot.kcal - g.kcal)} oltre`)
+    : 'kcal';
+
+  // Macro
+  const macros = [
+    ['Proteine', 'p', 'var(--p)'], ['Carboidrati', 'c', 'var(--c)'], ['Lipidi', 'l', 'var(--l)'],
+  ];
+  $('#macros').innerHTML = macros.map(([label, k, color]) => {
+    const goal = g[k];
+    const pct = goal ? Math.min(tot[k] / goal * 100, 100) : 0;
+    return `<div class="macro">
+      <div class="mrow"><span>${label}</span><b>${fmt(tot[k])}${goal ? ' / ' + fmt(goal) : ''} g</b></div>
+      <div class="bar"><i style="width:${goal ? pct : 0}%;background:${color}"></i></div>
+    </div>`;
+  }).join('');
+
+  // Pasti
+  const known = new Set(state.pasti);
+  const extra = [...new Set(entries.map(e => e.pasto).filter(p => p && !known.has(p)))];
+  const meals = [...state.pasti, ...extra];
+  $('#meals').innerHTML = meals.map(p => {
+    const list = entries.filter(e => e.pasto === p);
+    const t = sum(list);
+    const rows = list.length
+      ? list.map(e => `<button class="entry${e.pending ? ' pending' : ''}" data-id="${esc(e.id)}">
+          <div class="nm"><div>${esc(e.alimento)}</div><div class="q">${fmt(e.quantita, e.quantita % 1 ? 1 : 0)} ${esc(e.unita)}${e.ora ? ' · ' + esc(e.ora) : ''}</div></div>
+          <span class="k">${fmt(e.kcal)}</span></button>`).join('')
+      : `<div class="meal-empty">Vuoto</div>`;
+    return `<div class="card meal" data-meal="${esc(p)}">
+      <div class="meal-head"><h3>${esc(p)}</h3><span class="kc">${list.length ? fmt(t.kcal) + ' kcal' : ''}</span>
+        <button class="mini" data-act="repeat" title="Copia da ieri">↻ ieri</button>
+        <button class="mini" data-act="add">+</button></div>
+      ${rows}</div>`;
+  }).join('');
+  $('#emptyHint').hidden = entries.length > 0;
+
+  $$('#meals .entry').forEach(b => {
+    b.onclick = () => {
+      const e = entries.find(x => x.id === b.dataset.id);
+      if (e) openEdit(e);
+    };
+  });
+  $$('#meals .meal').forEach(card => {
+    const p = card.dataset.meal;
+    $('[data-act="add"]', card).onclick = () => openAdd(p);
+    $('[data-act="repeat"]', card).onclick = () => copyMeal(p, addDays(state.date, -1));
+  });
+}
+
+async function renderHistory() {
+  const end = todayStr();
+  const days = state.histDays;
+  const cacheKey = 'hist' + days;
+  const draw = rows => {
+    const g = state.obiettivi;
+    const max = Math.max(g.kcal || 0, ...rows.map(r => r.kcal), 500) * 1.1;
+    const W = 320, H = 190, padB = 22, padT = 8;
+    const bw = W / rows.length;
+    const y = v => padT + (H - padB - padT) * (1 - v / max);
+    let svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
+    rows.forEach((r, i) => {
+      const x = i * bw + bw * 0.15, w = bw * 0.7;
+      const top = r.kcal ? y(r.kcal) : H - padB - 2;
+      svg += `<rect class="bar${r.kcal ? '' : ' zero'}" x="${x}" y="${top}" width="${w}" height="${H - padB - top}" rx="2"><title>${r.date}: ${fmt(r.kcal)} kcal</title></rect>`;
+      const step = rows.length > 14 ? 5 : rows.length > 7 ? 2 : 1;
+      if (i % step === 0 || i === rows.length - 1) {
+        svg += `<text x="${x + w / 2}" y="${H - 6}" text-anchor="middle">${parseDate(r.date).getDate()}</text>`;
+      }
+    });
+    if (g.kcal) svg += `<line class="goal" x1="0" x2="${W}" y1="${y(g.kcal)}" y2="${y(g.kcal)}"/>`;
+    svg += '</svg>';
+    $('#histChart').innerHTML = svg;
+
+    const logged = rows.filter(r => r.n > 0 || r.kcal > 0);
+    const avg = k => logged.length ? logged.reduce((a, r) => a + r[k], 0) / logged.length : 0;
+    $('#histStats').innerHTML = `<h2>Media dei giorni registrati (${logged.length})</h2>
+      <div class="stats">
+        <div><b>${fmt(avg('kcal'))}</b><span>kcal</span></div>
+        <div><b>${fmt(avg('p'))}</b><span>proteine g</span></div>
+        <div><b>${fmt(avg('c'))}</b><span>carboidrati g</span></div>
+        <div><b>${fmt(avg('l'))}</b><span>lipidi g</span></div>
+      </div>`;
+    $('#histList').innerHTML = rows.slice().reverse().map(r => `<div class="li">
+      <button data-date="${r.date}">${esc(prettyDate(r.date))}</button>
+      <span>${r.kcal ? fmt(r.kcal) + ' kcal · P ' + fmt(r.p) + ' C ' + fmt(r.c) + ' L ' + fmt(r.l) : '<span class="muted">-</span>'}</span>
+    </div>`).join('');
+    $$('#histList button').forEach(b => {
+      b.onclick = () => { state.date = b.dataset.date; switchView('day'); loadDay(state.date); };
+    });
+  };
+  const cached = store.get(cacheKey, null);
+  if (cached) draw(cached);
+  else $('#histChart').innerHTML = '<p class="muted center">Caricamento…</p>';
+  if (!configured()) return;
+  try {
+    const data = await apiGet('history', { days, end });
+    store.set(cacheKey, data.days);
+    if (state.view === 'history' && state.histDays === days) draw(data.days);
+  } catch (err) {
+    if (!cached) $('#histChart').innerHTML = `<p class="muted center">${esc(err.message)}</p>`;
+  }
+}
+
+function renderSettings() {
+  $('#cfgUrl').value = state.cfg.url;
+  $('#cfgToken').value = state.cfg.token;
+  const g = state.obiettivi;
+  $('#gKcal').value = g.kcal || '';
+  $('#gP').value = g.p || '';
+  $('#gC').value = g.c || '';
+  $('#gL').value = g.l || '';
+  const at = store.get('catalogAt', 0);
+  $('#cfgStatus').textContent = configured()
+    ? `${state.foods.length} voci in catalogo${at ? ', aggiornato ' + new Date(at).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' }) : ''}.`
+    : 'Inserisci URL e token per collegare il foglio.';
+  updateSyncDot();
+}
+
+function switchView(v) {
+  state.view = v;
+  ['day', 'history', 'settings'].forEach(x => { $('#view-' + x).hidden = x !== v; });
+  $$('.tabbar button').forEach(b => b.classList.toggle('on', b.dataset.view === v));
+  $('#fab').hidden = v !== 'day';
+  $('.topbar').style.visibility = v === 'day' ? 'visible' : 'hidden';
+  if (v === 'day') render();
+  if (v === 'history') renderHistory();
+  if (v === 'settings') renderSettings();
+  window.scrollTo({ top: 0 });
+}
+
+/* ------------------------------------------------------------------ */
+/* Bottom sheet                                                        */
+/* ------------------------------------------------------------------ */
+
+let sheetCleanup = null;
+function openSheet(html, onMount) {
+  $('#sheetBody').innerHTML = html;
+  $('#sheet').hidden = false;
+  $('#backdrop').hidden = false;
+  sheetCleanup = onMount ? onMount($('#sheetBody')) : null;
+  if (!history.state || !history.state.sheet) history.pushState({ sheet: true }, '');
+}
+function closeSheet(fromPop = false) {
+  if ($('#sheet').hidden) return;
+  if (typeof sheetCleanup === 'function') sheetCleanup();
+  sheetCleanup = null;
+  $('#sheet').hidden = true;
+  $('#backdrop').hidden = true;
+  if (!fromPop && history.state && history.state.sheet) history.back();
+}
+
+/* Aggiunta: ricerca alimento */
+function openAdd(pasto = defaultMeal(), presetQuery = '') {
+  let meal = pasto;
+  openSheet(`
+    <h2>Aggiungi</h2>
+    <div class="chips" id="mealChips">${state.pasti.map(p => `<button class="chip${p === meal ? ' on' : ''}" data-p="${esc(p)}">${esc(p)}</button>`).join('')}</div>
+    <div class="row-btns" style="margin-bottom:8px">
+      <input class="search" id="q" type="search" placeholder="Cerca alimento o ricetta" autocomplete="off" value="${esc(presetQuery)}">
+      <button class="step" id="scanBtn" title="Scansiona codice a barre" aria-label="Scansiona">▥</button>
+    </div>
+    <div id="favs"></div>
+    <div class="results" id="results"></div>
+  `, body => {
+    const q = $('#q', body);
+    const draw = () => {
+      $$('#mealChips .chip', body).forEach(c => c.classList.toggle('on', c.dataset.p === meal));
+      const favs = state.preferiti.filter(f => f.pasto === meal && byName.has(norm(f.alimento)));
+      $('#favs', body).innerHTML = favs.length && !q.value
+        ? `<div class="sec-label">Abituali per ${esc(meal)}</div><div class="chips">${favs.map(f =>
+          `<button class="chip fav" data-n="${esc(f.alimento)}" data-q="${f.quantita || ''}">${esc(f.alimento)}${f.quantita ? ' · ' + fmt(f.quantita) : ''}</button>`).join('')}</div>`
+        : '';
+      $$('#favs .chip', body).forEach(c => {
+        c.onclick = () => openQty(byName.get(norm(c.dataset.n)), meal, c.dataset.q ? Number(c.dataset.q) : null);
+      });
+      $('#results', body).innerHTML = results(q.value);
+      $$('#results .res', body).forEach(b => {
+        b.onclick = () => {
+          if (b.dataset.new !== undefined) openNewFood({ nome: q.value.trim() }, meal);
+          else openQty(byName.get(norm(b.dataset.n)), meal);
+        };
+      });
+    };
+    $$('#mealChips .chip', body).forEach(c => { c.onclick = () => { meal = c.dataset.p; draw(); }; });
+    q.oninput = draw;
+    $('#scanBtn', body).onclick = () => openScanner(meal);
+    draw();
+    setTimeout(() => q.focus(), 150);
+  });
+}
+
+function results(query) {
+  const nq = norm(query);
+  let list;
+  let label;
+  if (!nq) {
+    list = state.recent.map(n => byName.get(norm(n))).filter(Boolean);
+    label = list.length ? 'Recenti' : '';
+  } else {
+    const words = nq.split(/\s+/);
+    list = state.foods
+      .map(f => {
+        const n = norm(f.nome);
+        if (!words.every(w => n.includes(w))) return null;
+        let score = n.startsWith(nq) ? 0 : n.split(/\s+/).some(w => w.startsWith(words[0])) ? 1 : 2;
+        if (state.recent.includes(f.nome)) score -= 0.5;
+        return { f, score };
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.score - b.score || a.f.nome.localeCompare(b.f.nome))
+      .slice(0, 40)
+      .map(x => x.f);
+    label = list.length ? 'Risultati' : '';
+  }
+  let html = label ? `<div class="sec-label">${label}</div>` : '';
+  html += list.map(f => `<button class="res" data-n="${esc(f.nome)}">
+      <div class="nm"><div>${esc(f.nome)} ${f.tipo === 'ricetta' ? '<span class="badge">ricetta</span>' : ''}</div>
+      <div class="meta">${fmt(f.kcal)} kcal per ${fmt(f.qta, f.qta % 1 ? 1 : 0)} ${esc(f.unita)}${f.categoria && f.tipo !== 'ricetta' ? ' · ' + esc(f.categoria) : ''}</div></div>
+      <span class="meta">›</span></button>`).join('');
+  if (nq) html += `<button class="res" data-new><div class="nm"><div>+ Nuovo alimento “${esc(query.trim())}”</div><div class="meta">Aggiungilo al foglio Alimenti</div></div></button>`;
+  if (!nq && !list.length) html += `<p class="muted center small">Scrivi per cercare tra ${state.foods.length} alimenti e ricette.</p>`;
+  return html;
+}
+
+/* Quantità */
+function quickSteps(unit) {
+  if (['g', 'ml'].includes(unit)) return [-10, 10, 50];
+  return [-0.5, 0.5, 1];
+}
+
+function openQty(food, meal, presetQty = null, entry = null) {
+  if (!food && !entry) { toast('Alimento non trovato nel catalogo'); return; }
+  const unit = food ? food.unita : entry.unita;
+  const name = food ? food.nome : entry.alimento;
+  let qty = entry ? entry.quantita : (presetQty ?? (food.qta >= 50 ? 100 : food.qta));
+  let pasto = entry ? entry.pasto : meal;
+  const steps = quickSteps(unit);
+  openSheet(`
+    <h2>${esc(name)} ${food && food.tipo === 'ricetta' ? '<span class="badge">ricetta</span>' : ''}</h2>
+    ${entry ? `<div class="chips" id="mealChips">${state.pasti.map(p => `<button class="chip${p === pasto ? ' on' : ''}" data-p="${esc(p)}">${esc(p)}</button>`).join('')}</div>` : `<p class="muted small">In ${esc(meal)} · ${esc(prettyDate(state.date))}</p>`}
+    <div class="qty-row">
+      <button class="step" data-s="${steps[0]}">−</button>
+      <input id="qty" type="number" inputmode="decimal" step="any" min="0" value="${qty}">
+      <span class="unit">${esc(unit)}</span>
+      <button class="step" data-s="${steps[1]}">+</button>
+    </div>
+    <div class="chips" id="presets"></div>
+    <div class="preview" id="prev"></div>
+    <button class="btn" id="ok">${entry ? 'Salva' : 'Aggiungi'}</button>
+    ${entry ? '<div style="height:8px"></div><button class="btn danger" id="del">Elimina</button>' : ''}
+  `, body => {
+    const input = $('#qty', body);
+    const presets = ['g', 'ml'].includes(unit) ? [30, 50, 80, 100, 150, 200, 250] : [0.5, 1, 1.5, 2, 3];
+    $('#presets', body).innerHTML = presets.map(p => `<button class="chip" data-v="${p}">${fmt(p, p % 1 ? 1 : 0)} ${esc(unit)}</button>`).join('');
+    const upd = () => {
+      qty = Number(String(input.value).replace(',', '.')) || 0;
+      let m;
+      if (food) m = compute(food, qty);
+      else { const f = entry.quantita ? qty / entry.quantita : 0; m = { kcal: entry.kcal * f, p: entry.p * f, c: entry.c * f, l: entry.l * f }; }
+      $('#prev', body).innerHTML = `
+        <div><b>${fmt(m.kcal)}</b><span>kcal</span></div>
+        <div><b>${fmt(m.p, 1)}</b><span>proteine</span></div>
+        <div><b>${fmt(m.c, 1)}</b><span>carbo</span></div>
+        <div><b>${fmt(m.l, 1)}</b><span>lipidi</span></div>`;
+    };
+    input.oninput = upd;
+    $$('.step', body).forEach(b => {
+      b.onclick = () => { input.value = Math.max(0, r1((Number(input.value) || 0) + Number(b.dataset.s))); upd(); };
+    });
+    $$('#presets .chip', body).forEach(b => { b.onclick = () => { input.value = b.dataset.v; upd(); }; });
+    $$('#mealChips .chip', body).forEach(c => {
+      c.onclick = () => { pasto = c.dataset.p; $$('#mealChips .chip', body).forEach(x => x.classList.toggle('on', x === c)); };
+    });
+    $('#ok', body).onclick = () => {
+      if (!(qty > 0)) { toast('Inserisci una quantità'); return; }
+      if (entry) updateEntry(entry, qty, pasto);
+      else { addEntry(food, qty, meal); toast(`${food.nome} aggiunto a ${meal}`); }
+      closeSheet();
+    };
+    if (entry) $('#del', body).onclick = () => { closeSheet(); deleteEntry(entry); };
+    input.onkeydown = e => { if (e.key === 'Enter') $('#ok', body).click(); };
+    upd();
+    setTimeout(() => { input.focus(); input.select(); }, 150);
+  });
+}
+
+function openEdit(entry) {
+  openQty(byName.get(norm(entry.alimento)) || null, entry.pasto, null, entry);
+}
+
+/* Nuovo alimento */
+function openNewFood(pre = {}, meal = defaultMeal()) {
+  const cats = [...new Set(state.foods.filter(f => f.tipo === 'alimento').map(f => f.categoria).filter(Boolean))].sort();
+  openSheet(`
+    <h2>Nuovo alimento</h2>
+    <label class="field">Nome<input id="nf-nome" value="${esc(pre.nome || '')}" autocomplete="off"></label>
+    <div class="grid3">
+      <label class="field">Quantità rif.<input id="nf-qta" type="number" inputmode="decimal" value="${pre.qta || 100}"></label>
+      <label class="field">Unità<select id="nf-unita">${['g', 'ml', 'un', 'porz', 'ft'].map(u => `<option${(pre.unita || 'g') === u ? ' selected' : ''}>${u}</option>`).join('')}</select></label>
+      <label class="field">Kcal<input id="nf-kcal" type="number" inputmode="decimal" value="${pre.kcal ?? ''}"></label>
+    </div>
+    <div class="grid4">
+      <label class="field">Proteine (g)<input id="nf-p" type="number" inputmode="decimal" value="${pre.p ?? ''}"></label>
+      <label class="field">Carboidrati (g)<input id="nf-c" type="number" inputmode="decimal" value="${pre.c ?? ''}"></label>
+      <label class="field">Lipidi (g)<input id="nf-l" type="number" inputmode="decimal" value="${pre.l ?? ''}"></label>
+      <label class="field">di cui saturi (g)<input id="nf-sat" type="number" inputmode="decimal" value="${pre.sat ?? ''}"></label>
+    </div>
+    <label class="field">Categoria<select id="nf-cat"><option value=""></option>${cats.map(c => `<option${pre.categoria === c ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+    ${pre.source ? `<p class="muted small">${esc(pre.source)}</p>` : ''}
+    <button class="btn" id="nf-save">Salva nel foglio e continua</button>
+  `, body => {
+    $('#nf-save', body).onclick = async () => {
+      const v = id => $(id, body).value;
+      const food = {
+        nome: v('#nf-nome').trim(), qta: Number(v('#nf-qta')) || 100, unita: v('#nf-unita'),
+        kcal: Number(v('#nf-kcal')) || 0, p: Number(v('#nf-p')) || 0, c: Number(v('#nf-c')) || 0,
+        l: Number(v('#nf-l')) || 0, sat: Number(v('#nf-sat')) || 0, categoria: v('#nf-cat'),
+      };
+      if (!food.nome) { toast('Manca il nome'); return; }
+      if (byName.has(norm(food.nome))) { toast('Esiste già un alimento con questo nome'); return; }
+      if (!configured()) { toast('Collega prima il foglio nelle Impostazioni'); return; }
+      const btn = $('#nf-save', body);
+      btn.disabled = true; btn.textContent = 'Salvataggio…';
+      try {
+        const data = await apiPost('addFood', { food });
+        const saved = data.food;
+        state.foods.push(saved);
+        byName = indexFoods(state.foods);
+        store.set('foods', state.foods);
+        toast(`${saved.nome} aggiunto agli alimenti`);
+        openQty(saved, meal);
+      } catch (err) {
+        toast(err.message);
+        btn.disabled = false; btn.textContent = 'Salva nel foglio e continua';
+      }
+    };
+  });
+}
+
+/* Scanner codici a barre + Open Food Facts */
+function openScanner(meal) {
+  const supported = 'BarcodeDetector' in window && navigator.mediaDevices?.getUserMedia;
+  openSheet(`
+    <h2>Codice a barre</h2>
+    ${supported ? '<div class="scanner"><video id="vid" playsinline muted></video><div class="frame"></div></div>' : '<p class="muted small">La fotocamera per i codici a barre non è disponibile su questo browser: inserisci il codice a mano.</p>'}
+    <div class="row-btns">
+      <input class="search" id="ean" inputmode="numeric" placeholder="Codice EAN" autocomplete="off">
+      <button class="step" id="go" aria-label="Cerca">→</button>
+    </div>
+    <p class="muted small" id="scanMsg">Valori nutrizionali da Open Food Facts.</p>
+  `, body => {
+    let stream = null;
+    let stopped = false;
+    const lookup = async code => {
+      stopped = true;
+      $('#scanMsg', body).textContent = `Cerco ${code}…`;
+      try {
+        const res = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=product_name,product_name_it,brands,nutriments`);
+        const data = await res.json();
+        if (data.status !== 1 || !data.product) throw new Error('Prodotto non trovato su Open Food Facts');
+        const p = data.product, n = p.nutriments || {};
+        const name = [p.product_name_it || p.product_name, p.brands && p.brands.split(',')[0]].filter(Boolean).join(' ').trim();
+        const existing = byName.get(norm(name));
+        if (existing) { openQty(existing, meal); return; }
+        openNewFood({
+          nome: name || `Prodotto ${code}`, qta: 100, unita: 'g',
+          kcal: r1(n['energy-kcal_100g'] ?? (n.energy_100g ? n.energy_100g / 4.184 : 0)),
+          p: r1(n.proteins_100g), c: r1(n.carbohydrates_100g), l: r1(n.fat_100g), sat: r1(n['saturated-fat_100g']),
+          source: `Da Open Food Facts (${code}), valori per 100 g: controllali con l'etichetta.`,
+        }, meal);
+      } catch (err) {
+        stopped = false;
+        $('#scanMsg', body).textContent = err.message;
+      }
+    };
+    $('#go', body).onclick = () => { const c = $('#ean', body).value.trim(); if (c) lookup(c); };
+    $('#ean', body).onkeydown = e => { if (e.key === 'Enter') $('#go', body).click(); };
+    if (supported) {
+      (async () => {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+          const vid = $('#vid', body);
+          vid.srcObject = stream;
+          await vid.play();
+          const det = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e'] });
+          const tick = async () => {
+            if (stopped || !stream) return;
+            try {
+              const codes = await det.detect(vid);
+              if (codes.length) { if (navigator.vibrate) navigator.vibrate(60); lookup(codes[0].rawValue); return; }
+            } catch { /* frame non pronto */ }
+            setTimeout(tick, 250);
+          };
+          tick();
+        } catch {
+          $('#scanMsg', body).textContent = 'Permesso fotocamera negato: inserisci il codice a mano.';
+        }
+      })();
+    }
+    return () => { stopped = true; if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; };
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Eventi                                                              */
+/* ------------------------------------------------------------------ */
+
+function setDate(d) {
+  state.date = d;
+  render();
+  loadDay(d);
+}
+
+function bind() {
+  $('#prevDay').onclick = () => setDate(addDays(state.date, -1));
+  $('#nextDay').onclick = () => setDate(addDays(state.date, 1));
+  $('#dateLabel').onclick = () => setDate(todayStr());
+  $('#fab').onclick = () => openAdd();
+  $('#backdrop').onclick = () => closeSheet();
+  window.addEventListener('popstate', () => closeSheet(true));
+  $$('.tabbar button').forEach(b => { b.onclick = () => switchView(b.dataset.view); });
+  $$('#histRange button').forEach(b => {
+    b.onclick = () => {
+      state.histDays = Number(b.dataset.days);
+      $$('#histRange button').forEach(x => x.classList.toggle('on', x === b));
+      renderHistory();
+    };
+  });
+
+  $('#cfgSave').onclick = async () => {
+    state.cfg = { url: $('#cfgUrl').value.trim(), token: $('#cfgToken').value.trim() };
+    store.set('cfg', state.cfg);
+    $('#cfgStatus').textContent = 'Provo il collegamento…';
+    try {
+      const data = await apiGet('ping');
+      $('#cfgStatus').textContent = `Collegato a "${data.sheet}".`;
+      await loadCatalog(true);
+      await loadDay(state.date);
+      flush();
+      renderSettings();
+    } catch (err) {
+      $('#cfgStatus').textContent = 'Errore: ' + err.message;
+    }
+  };
+  $('#cfgRefresh').onclick = async () => { await loadCatalog(true); renderSettings(); };
+  $('#goalsSave').onclick = async () => {
+    const g = { kcal: Number($('#gKcal').value) || 0, p: Number($('#gP').value) || 0, c: Number($('#gC').value) || 0, l: Number($('#gL').value) || 0 };
+    state.obiettivi = g;
+    store.set('obiettivi', g);
+    try {
+      if (configured()) await apiPost('setGoals', { obiettivi: g });
+      toast('Obiettivi salvati');
+    } catch (err) { toast('Salvati sul telefono, non nel foglio: ' + err.message); }
+  };
+  $('#syncNow').onclick = () => { flush(); loadDay(state.date); };
+
+  window.addEventListener('online', () => { updateSyncDot(); flush(); });
+  window.addEventListener('offline', updateSyncDot);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    // tornando sull'app un altro giorno, riparto da oggi
+    if (store.get('lastSeenDay', todayStr()) !== todayStr() && $('#sheet').hidden) state.date = todayStr();
+    store.set('lastSeenDay', todayStr());
+    render();
+    flush();
+    loadDay(state.date);
+  });
+}
+
+async function init() {
+  store.set('lastSeenDay', todayStr());
+  bind();
+  render();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (!configured()) {
+    switchView('settings');
+    return;
+  }
+  const at = store.get('catalogAt', 0);
+  if (!state.foods.length || Date.now() - at > 6 * 3600 * 1000) loadCatalog();
+  loadDay(state.date);
+  flush();
+}
+
+init();

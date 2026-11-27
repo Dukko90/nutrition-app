@@ -1,0 +1,73 @@
+# Nutrition Panel
+
+Web app installabile (PWA) per tenere il diario alimentare dal telefono, usando come database il foglio Google **Nutrition Panel 2.0**.
+
+- Il foglio resta la fonte di verità: alimenti, ricette, diario e obiettivi vivono lì.
+- L'app legge e scrive tramite un piccolo backend Apps Script legato al foglio.
+- Funziona anche offline: le aggiunte vanno in coda e partono appena torna la rete.
+
+## Come è fatto
+
+```
+Telefono (PWA su GitHub Pages)  ──fetch──▶  Apps Script (web app)  ──▶  Google Sheet
+index.html, app.js, sw.js                    apps-script/Code.gs          Nutrition Panel 2.0
+```
+
+| Scheda del foglio | Contenuto |
+|---|---|
+| Dashboard | Riepilogo del giorno (C2 = data), ripartizione per pasto, ultimi 14 giorni con grafico |
+| Diario | Una riga per alimento mangiato: data, ora, pasto, alimento, quantità, macro (valori fissati al momento dell'inserimento), ID |
+| Alimenti | Database degli alimenti: valori riferiti a "Q.tà rif." nell'unità indicata |
+| Ricette | Una riga per ricetta: porzioni e valori **per porzione**, calcolati dalle formule |
+| Ingredienti | Righe ricetta → ingrediente → quantità (della ricetta intera). Gli ingredienti non presenti in Alimenti sono evidenziati in rosso |
+| Impostazioni | Obiettivi giornalieri (celle gialle), elenco pasti, alimenti abituali per pasto |
+
+Per aggiungere una ricetta: scrivi gli ingredienti in **Ingredienti** (con il nome della ricetta nella colonna A) e una riga con nome e porzioni in **Ricette**. I valori si calcolano da soli e l'app la vede al prossimo "Aggiorna catalogo".
+
+## Installazione (una volta sola)
+
+### 1. Backend Apps Script
+
+1. Apri il foglio **Nutrition Panel 2.0** → menu **Estensioni → Apps Script**.
+2. Sostituisci il contenuto di `Codice.gs` con quello di [`apps-script/Code.gs`](apps-script/Code.gs).
+3. Nelle **Impostazioni progetto** (icona ingranaggio) imposta il fuso orario *Europe/Rome* (oppure spunta "Mostra file manifest appsscript.json" e incolla [`apps-script/appsscript.json`](apps-script/appsscript.json)).
+4. Torna all'editor, scegli la funzione **`setup`** in alto e premi **Esegui**. Autorizza l'accesso al foglio. Nel log compare `TOKEN: ...`: copialo.
+5. (Facoltativo) Esegui **`test`**: il log deve mostrare il numero di alimenti e ricette.
+6. **Esegui il deployment → Nuovo deployment** → tipo **Applicazione web**:
+   - Esegui come: **Me**
+   - Chi ha accesso: **Chiunque**
+7. Copia l'**URL dell'applicazione web** (finisce con `/exec`).
+
+"Chiunque" serve perché il telefono possa chiamare lo script senza login Google; senza il token però lo script risponde solo con un errore.
+
+### 2. Pubblicazione dell'app
+
+Repo → **Settings → Pages** → *Source*: **Deploy from a branch**, branch `main`, cartella `/ (root)` → Save. Dopo un minuto l'app è su `https://dukko90.github.io/nutrition-app/`.
+
+### 3. Sul telefono
+
+1. Apri l'indirizzo con Chrome.
+2. Nella schermata **Impostazioni** incolla URL dello script e token → **Salva e prova**.
+3. Menu di Chrome → **Aggiungi a schermata Home** (o "Installa app").
+
+## Uso
+
+- **+** apre la ricerca: scegli il pasto, cerca (accenti e maiuscole non contano), tocca un risultato, imposta la quantità.
+- Gli **abituali** del pasto (da Impostazioni nel foglio) compaiono come scorciatoie, insieme agli alimenti recenti.
+- **↻ ieri** su un pasto copia le voci dello stesso pasto del giorno prima.
+- Tocca una voce per cambiarne quantità o pasto, o per eliminarla (c'è "Annulla").
+- **▥** nella ricerca apre il lettore di codici a barre: i valori arrivano da Open Food Facts e vanno controllati con l'etichetta prima di salvare.
+- Il pallino in alto a destra: verde = sincronizzato, giallo = modifiche in coda, rosso = offline.
+
+## Aggiornare il backend
+
+Dopo aver modificato `Code.gs`: **Esegui il deployment → Gestisci deployment → modifica (matita) → Versione: Nuova versione → Esegui il deployment**. L'URL resta lo stesso.
+
+## Sicurezza
+
+- Il token sta solo nelle proprietà dello script e nel telefono, mai nel repo. Per cambiarlo esegui `resetToken()` e aggiorna il token nell'app.
+- Il repo è pubblico ma contiene solo codice: nessun dato del foglio.
+
+## Sviluppo
+
+Nessuna build: sono file statici. Per provarla in locale `python3 -m http.server` nella cartella del repo.

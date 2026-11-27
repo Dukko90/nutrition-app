@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0F4C45">
+  <meta name="description" content="Diario alimentare personale collegato a Google Sheets">
+  <title>Nutrition Panel</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <button class="icon-btn" id="prevDay" aria-label="Giorno precedente">&#8249;</button>
+    <button class="date-btn" id="dateLabel" aria-label="Torna a oggi">Oggi</button>
+    <button class="icon-btn" id="nextDay" aria-label="Giorno successivo">&#8250;</button>
+    <span class="sync-dot" id="syncDot" title="Sincronizzazione"></span>
+  </header>
+
+  <main>
+    <!-- OGGI -->
+    <section class="view" id="view-day">
+      <div class="card summary">
+        <div class="ring-wrap">
+          <svg viewBox="0 0 120 120" class="ring" aria-hidden="true">
+            <circle cx="60" cy="60" r="52" class="ring-bg"/>
+            <circle cx="60" cy="60" r="52" class="ring-fg" id="ringFg"/>
+          </svg>
+          <div class="ring-text">
+            <div class="ring-kcal" id="kcalNow">0</div>
+            <div class="ring-sub" id="kcalSub">kcal</div>
+          </div>
+        </div>
+        <div class="macros" id="macros"></div>
+      </div>
+      <div id="meals"></div>
+      <p class="empty-hint" id="emptyHint" hidden>Nessun alimento registrato. Tocca + per aggiungere.</p>
+    </section>
+
+    <!-- STORICO -->
+    <section class="view" id="view-history" hidden>
+      <div class="card">
+        <div class="seg" id="histRange">
+          <button data-days="7">7 giorni</button>
+          <button data-days="14" class="on">14 giorni</button>
+          <button data-days="30">30 giorni</button>
+        </div>
+        <div id="histChart" class="chart"></div>
+      </div>
+      <div class="card" id="histStats"></div>
+      <div class="card list" id="histList"></div>
+    </section>
+
+    <!-- IMPOSTAZIONI -->
+    <section class="view" id="view-settings" hidden>
+      <div class="card">
+        <h2>Collegamento</h2>
+        <label class="field">URL dello script
+          <input id="cfgUrl" type="url" inputmode="url" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off">
+        </label>
+        <label class="field">Token
+          <input id="cfgToken" type="password" autocomplete="off" placeholder="Token generato da setup()">
+        </label>
+        <div class="row-btns">
+          <button class="btn" id="cfgSave">Salva e prova</button>
+          <button class="btn ghost" id="cfgRefresh">Aggiorna catalogo</button>
+        </div>
+        <p class="muted" id="cfgStatus"></p>
+      </div>
+      <div class="card">
+        <h2>Obiettivi giornalieri</h2>
+        <div class="grid4">
+          <label class="field">Kcal<input id="gKcal" type="number" inputmode="decimal"></label>
+          <label class="field">Proteine<input id="gP" type="number" inputmode="decimal"></label>
+          <label class="field">Carboidrati<input id="gC" type="number" inputmode="decimal"></label>
+          <label class="field">Lipidi<input id="gL" type="number" inputmode="decimal"></label>
+        </div>
+        <button class="btn" id="goalsSave">Salva obiettivi</button>
+      </div>
+      <div class="card">
+        <h2>Sincronizzazione</h2>
+        <p class="muted" id="queueInfo"></p>
+        <button class="btn ghost" id="syncNow">Sincronizza ora</button>
+      </div>
+      <p class="muted center small">Nutrition Panel · i dati restano nel tuo Google Sheet</p>
+    </section>
+  </main>
+
+  <button class="fab" id="fab" aria-label="Aggiungi alimento">+</button>
+
+  <nav class="tabbar">
+    <button data-view="day" class="on"><span class="ti">&#9673;</span>Oggi</button>
+    <button data-view="history"><span class="ti">&#9636;</span>Storico</button>
+    <button data-view="settings"><span class="ti">&#9881;</span>Impostazioni</button>
+  </nav>
+
+  <!-- Foglio inferiore generico -->
+  <div class="sheet-backdrop" id="backdrop" hidden></div>
+  <div class="sheet" id="sheet" hidden role="dialog" aria-modal="true">
+    <div class="sheet-grip"></div>
+    <div class="sheet-body" id="sheetBody"></div>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <script src="app.js" type="module"></script>
+</body>
+</html>
