@@ -20,7 +20,7 @@ index.html, app.js, sw.js                    apps-script/Code.gs          Nutrit
 | Alimenti | Database degli alimenti: valori riferiti a "Q.tà rif." nell'unità indicata |
 | Ricette | Una riga per ricetta: porzioni e valori **per porzione**, calcolati dalle formule |
 | Ingredienti | Righe ricetta → ingrediente → quantità (della ricetta intera). Gli ingredienti non presenti in Alimenti sono evidenziati in rosso |
-| Impostazioni | Obiettivi giornalieri (celle gialle), elenco pasti, alimenti abituali per pasto |
+| Impostazioni | Obiettivi giornalieri come minimo e/o massimo (celle gialle: solo minimo = quota da superare, solo massimo = tetto, entrambi = intervallo), elenco pasti, alimenti abituali per pasto |
 
 Per aggiungere una ricetta: scrivi gli ingredienti in **Ingredienti** (con il nome della ricetta nella colonna A) e una riga con nome e porzioni in **Ricette**. I valori si calcolano da soli e l'app la vede al prossimo "Aggiorna catalogo".
 

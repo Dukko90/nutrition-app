@@ -274,3 +274,21 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 .entry.ghost .nm div:first-child { color: var(--muted); }
 .entry.ghost .k { color: var(--muted); font-weight: 400; }
 .entry.ghost { background: repeating-linear-gradient(135deg, transparent 0 10px, var(--accent-soft) 10px 11px); }
+
+/* Obiettivi a intervallo */
+.ring-fg.ok { stroke: #16A34A; }
+.ring-goal { font-size: 10px; color: var(--muted); margin-top: 2px; }
+.st-under { color: var(--warn); }
+.st-over { color: var(--danger); }
+.st-ok { color: #16A34A; }
+.ring-sub.st-under, .ring-sub.st-over, .ring-sub.st-ok { font-weight: 600; }
+.macro .bar { position: relative; }
+.macro .bar u { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--text); opacity: .45; border-radius: 1px; }
+.macro .mst { font-size: 11px; margin-top: 2px; text-align: right; font-weight: 600; }
+.goals { display: grid; grid-template-columns: 1fr 90px 90px; gap: 8px 8px; align-items: center; margin-bottom: 12px; }
+.goals .gh { font-size: 12px; color: var(--muted); text-align: center; }
+.goals .gl { font-size: 14px; }
+.goals input { width: 100%; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); font-size: 16px; text-align: center; color: var(--text); }
+.chart .bar.over { fill: var(--danger); }
+.chart .goal.min { stroke: var(--warn); }
+.chart .goal-band { fill: var(--accent-soft); }

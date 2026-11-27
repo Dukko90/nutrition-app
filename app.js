@@ -24,7 +24,40 @@ const store = {
 /* Stato                                                               */
 /* ------------------------------------------------------------------ */
 
-const APP_VERSION = '2026-11-27.8';
+/* Obiettivi: ognuno è { min, max }, entrambi facoltativi.
+   solo min = quota da superare, solo max = quota da non superare, entrambi = intervallo. */
+function normGoal(x) {
+  const v = n => (n === null || n === undefined || n === '' || !isFinite(Number(n)) || Number(n) <= 0 ? null : Number(n));
+  if (x && typeof x === 'object') return { min: v(x.min), max: v(x.max) };
+  return { min: null, max: v(x) }; // formato vecchio: un numero = tetto
+}
+function normGoals(g = {}) {
+  return { kcal: normGoal(g.kcal), p: normGoal(g.p), c: normGoal(g.c), l: normGoal(g.l) };
+}
+function hasGoal(g) { return g.min !== null || g.max !== null; }
+function goalRef(g) { return g.max ?? g.min; }
+function goalText(g) {
+  if (g.min !== null && g.max !== null) return `${fmt(g.min)}–${fmt(g.max)}`;
+  if (g.min !== null) return `≥ ${fmt(g.min)}`;
+  if (g.max !== null) return `≤ ${fmt(g.max)}`;
+  return '';
+}
+/** 'under' sotto il minimo, 'over' sopra il massimo, 'ok' dentro, null senza obiettivo */
+function goalState(v, g) {
+  if (!hasGoal(g)) return null;
+  if (g.min !== null && v < g.min) return 'under';
+  if (g.max !== null && v > g.max) return 'over';
+  return 'ok';
+}
+function goalStatusText(v, g) {
+  const st = goalState(v, g);
+  if (st === 'under') return `mancano ${fmt(g.min - v)}`;
+  if (st === 'over') return `+${fmt(v - g.max)} oltre`;
+  if (st === 'ok') return g.max !== null ? `restano ${fmt(g.max - v)}` : 'raggiunto ✓';
+  return '';
+}
+
+const APP_VERSION = '2026-11-27.9';
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
 const state = {
@@ -32,7 +65,7 @@ const state = {
   foods: store.get('foods', []),
   pasti: store.get('pasti', DEFAULT_PASTI),
   preferiti: store.get('preferiti', []),
-  obiettivi: store.get('obiettivi', { kcal: 0, p: 0, c: 0, l: 0 }),
+  obiettivi: normGoals(store.get('obiettivi', {})),
   days: store.get('days', {}),          // { 'YYYY-MM-DD': [entry, ...] } dal server
   outbox: store.get('outbox', []),      // operazioni in attesa
   recent: store.get('recent', []),      // nomi usati di recente
@@ -261,7 +294,7 @@ async function loadCatalog(showToast = false) {
     state.foods = data.foods;
     state.pasti = data.pasti.length ? data.pasti : DEFAULT_PASTI;
     state.preferiti = data.preferiti;
-    state.obiettivi = data.obiettivi;
+    state.obiettivi = normGoals(data.obiettivi);
     byName = indexFoods(state.foods);
     store.set('foods', state.foods);
     store.set('pasti', state.pasti);
@@ -367,16 +400,19 @@ function renderDay() {
   const tot = sum(entries);
   const g = state.obiettivi;
 
-  // Anello kcal
+  // Anello kcal: si riempie verso il massimo (o il minimo se c'è solo quello)
   const C = 326.7;
-  const ratio = g.kcal ? tot.kcal / g.kcal : 0;
+  const gk = g.kcal;
+  const ratio = hasGoal(gk) ? tot.kcal / goalRef(gk) : 0;
+  const st = goalState(tot.kcal, gk);
   const ring = $('#ringFg');
   ring.style.strokeDashoffset = String(C * (1 - Math.min(ratio, 1)));
-  ring.classList.toggle('over', ratio > 1.05);
+  ring.classList.toggle('over', st === 'over');
+  ring.classList.toggle('ok', st === 'ok');
   $('#kcalNow').textContent = fmt(tot.kcal);
-  $('#kcalSub').textContent = g.kcal
-    ? (g.kcal - tot.kcal >= 0 ? `restano ${fmt(g.kcal - tot.kcal)}` : `+${fmt(tot.kcal - g.kcal)} oltre`)
-    : 'kcal';
+  $('#kcalSub').textContent = hasGoal(gk) ? goalStatusText(tot.kcal, gk) : 'kcal';
+  $('#kcalSub').className = 'ring-sub' + (st ? ' st-' + st : '');
+  $('#kcalGoal').textContent = hasGoal(gk) ? goalText(gk) : '';
 
   // Macro
   const macros = [
@@ -384,10 +420,17 @@ function renderDay() {
   ];
   $('#macros').innerHTML = macros.map(([label, k, color]) => {
     const goal = g[k];
-    const pct = goal ? Math.min(tot[k] / goal * 100, 100) : 0;
+    const v = tot[k];
+    const has = hasGoal(goal);
+    const ref = has ? goalRef(goal) : 0;
+    const pct = has ? Math.min(v / ref * 100, 100) : 0;
+    const st = goalState(v, goal);
+    // tacca del minimo quando c'è un intervallo
+    const tick = goal.min !== null && goal.max !== null ? `<u style="left:${Math.min(goal.min / goal.max * 100, 100)}%"></u>` : '';
     return `<div class="macro">
-      <div class="mrow"><span>${label}</span><b>${fmt(tot[k])}${goal ? ' / ' + fmt(goal) : ''} g</b></div>
-      <div class="bar"><i style="width:${goal ? pct : 0}%;background:${color}"></i></div>
+      <div class="mrow"><span>${label}</span><b>${fmt(v)}${has ? ' / ' + goalText(goal) : ''} g</b></div>
+      <div class="bar"><i style="width:${pct}%;background:${st === 'over' ? 'var(--danger)' : color}"></i>${tick}</div>
+      ${has ? `<div class="mst st-${st}">${goalStatusText(v, goal)}</div>` : ''}
     </div>`;
   }).join('');
 
@@ -465,21 +508,27 @@ async function renderHistory() {
   const cacheKey = 'hist' + days;
   const draw = rows => {
     const g = state.obiettivi;
-    const max = Math.max(g.kcal || 0, ...rows.map(r => r.kcal), 500) * 1.1;
+    const gk = g.kcal;
+    const max = Math.max(gk.max || 0, gk.min || 0, ...rows.map(r => r.kcal), 500) * 1.1;
     const W = 320, H = 190, padB = 22, padT = 8;
     const bw = W / rows.length;
     const y = v => padT + (H - padB - padT) * (1 - v / max);
     let svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
+    if (gk.min !== null && gk.max !== null) {
+      svg += `<rect class="goal-band" x="0" width="${W}" y="${y(gk.max)}" height="${y(gk.min) - y(gk.max)}"/>`;
+    }
     rows.forEach((r, i) => {
       const x = i * bw + bw * 0.15, w = bw * 0.7;
       const top = r.kcal ? y(r.kcal) : H - padB - 2;
-      svg += `<rect class="bar${r.kcal ? '' : ' zero'}" x="${x}" y="${top}" width="${w}" height="${H - padB - top}" rx="2"><title>${r.date}: ${fmt(r.kcal)} kcal</title></rect>`;
+      const bst = r.kcal ? goalState(r.kcal, gk) : null;
+      svg += `<rect class="bar${r.kcal ? '' : ' zero'}${bst === 'over' ? ' over' : ''}" x="${x}" y="${top}" width="${w}" height="${H - padB - top}" rx="2"><title>${r.date}: ${fmt(r.kcal)} kcal</title></rect>`;
       const step = rows.length > 14 ? 5 : rows.length > 7 ? 2 : 1;
       if (i % step === 0 || i === rows.length - 1) {
         svg += `<text x="${x + w / 2}" y="${H - 6}" text-anchor="middle">${parseDate(r.date).getDate()}</text>`;
       }
     });
-    if (g.kcal) svg += `<line class="goal" x1="0" x2="${W}" y1="${y(g.kcal)}" y2="${y(g.kcal)}"/>`;
+    if (gk.max !== null) svg += `<line class="goal" x1="0" x2="${W}" y1="${y(gk.max)}" y2="${y(gk.max)}"/>`;
+    if (gk.min !== null) svg += `<line class="goal min" x1="0" x2="${W}" y1="${y(gk.min)}" y2="${y(gk.min)}"/>`;
     svg += '</svg>';
     $('#histChart').innerHTML = svg;
 
@@ -517,10 +566,10 @@ function renderSettings() {
   $('#cfgUrl').value = state.cfg.url;
   $('#cfgToken').value = state.cfg.token;
   const g = state.obiettivi;
-  $('#gKcal').value = g.kcal || '';
-  $('#gP').value = g.p || '';
-  $('#gC').value = g.c || '';
-  $('#gL').value = g.l || '';
+  ['kcal', 'p', 'c', 'l'].forEach(k => {
+    $(`#g-${k}-min`).value = g[k].min ?? '';
+    $(`#g-${k}-max`).value = g[k].max ?? '';
+  });
   const at = store.get('catalogAt', 0);
   $('#cfgStatus').textContent = configured()
     ? `${state.foods.length} voci in catalogo${at ? ', aggiornato ' + new Date(at).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' }) : ''}.`
@@ -916,7 +965,13 @@ function bind() {
   };
   $('#cfgRefresh').onclick = async () => { await loadCatalog(true); renderSettings(); };
   $('#goalsSave').onclick = async () => {
-    const g = { kcal: Number($('#gKcal').value) || 0, p: Number($('#gP').value) || 0, c: Number($('#gC').value) || 0, l: Number($('#gL').value) || 0 };
+    const raw = {};
+    ['kcal', 'p', 'c', 'l'].forEach(k => {
+      raw[k] = { min: $(`#g-${k}-min`).value, max: $(`#g-${k}-max`).value };
+    });
+    const g = normGoals(raw);
+    const bad = Object.entries(g).find(([, x]) => x.min !== null && x.max !== null && x.min > x.max);
+    if (bad) { toast('Il minimo non può superare il massimo'); return; }
     state.obiettivi = g;
     store.set('obiettivi', g);
     try {

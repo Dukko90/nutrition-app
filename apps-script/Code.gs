@@ -215,11 +215,13 @@ function compute_(food, qty) {
 function bootstrap_() {
   const cat = catalog_();
   const imp = sheet_(SH.IMPOSTAZIONI);
-  const goals = imp.getRange('C3:C6').getValues().map(r => num_(r[0]));
+  // obiettivi: colonna C = minimo, D = massimo (vuoto = nessun limite)
+  const lim = v => (v === '' || v === null ? null : num_(v));
+  const goals = imp.getRange('C3:D6').getValues().map(r => ({ min: lim(r[0]), max: lim(r[1]) }));
   const pasti = imp.getRange('B9:B14').getValues().map(r => String(r[0] || '').trim()).filter(Boolean);
   const pLast = imp.getLastRow();
   const preferiti = pLast >= 4
-    ? imp.getRange(4, 5, pLast - 3, 3).getValues()
+    ? imp.getRange(4, 6, pLast - 3, 3).getValues()
       .filter(r => r[0] && r[1])
       .map(r => ({ pasto: String(r[0]).trim(), alimento: String(r[1]).trim(), quantita: num_(r[2]) || null }))
     : [];
@@ -393,7 +395,14 @@ function addFood_(f) {
 }
 
 function setGoals_(g) {
-  const vals = [[g.kcal || ''], [g.p || ''], [g.c || ''], [g.l || '']];
-  sheet_(SH.IMPOSTAZIONI).getRange('C3:C6').setValues(vals);
-  return { kcal: num_(g.kcal), p: num_(g.p), c: num_(g.c), l: num_(g.l) };
+  const cell = v => (v === '' || v === null || v === undefined || isNaN(Number(v)) ? '' : Number(v));
+  const keys = ['kcal', 'p', 'c', 'l'];
+  const vals = keys.map(k => {
+    const x = g[k] || {};
+    return typeof x === 'object' ? [cell(x.min), cell(x.max)] : ['', cell(x)];
+  });
+  sheet_(SH.IMPOSTAZIONI).getRange('C3:D6').setValues(vals);
+  const out = {};
+  keys.forEach((k, i) => { out[k] = { min: vals[i][0] === '' ? null : vals[i][0], max: vals[i][1] === '' ? null : vals[i][1] }; });
+  return out;
 }
