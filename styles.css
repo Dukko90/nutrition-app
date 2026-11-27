@@ -250,3 +250,11 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
   max-width: 90vw; box-shadow: 0 6px 20px rgba(0,0,0,.25);
 }
 .toast button { border: 0; background: none; color: #6EE7B7; font-weight: 700; margin-left: 10px; }
+
+/* Tastiera sovrapposta (Chrome Android): il foglio inferiore sale sopra la tastiera */
+.vk .sheet {
+  bottom: var(--kb, 0px);
+  max-height: calc(92% - var(--kb, 0px));
+  transition: bottom .12s ease-out;
+}
+.vk main > section { padding-bottom: calc(96px + var(--kb, 0px)); }

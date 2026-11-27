@@ -853,8 +853,31 @@ function bind() {
   });
 }
 
+/* Tastiera: su Chrome Android la lascio sovrapporre all'app (API VirtualKeyboard)
+   invece di far ridimensionare la finestra, che causava un lampo e uno scatto.
+   Lo spazio occupato arriva in CSS come env(keyboard-inset-height). */
+function setupKeyboard() {
+  const vk = navigator.virtualKeyboard;
+  if (!vk) return;
+  try { vk.overlaysContent = true; } catch { return; }
+  document.documentElement.classList.add('vk');
+  const sync = () => {
+    const h = vk.boundingRect ? vk.boundingRect.height : 0;
+    document.documentElement.style.setProperty('--kb', h + 'px');
+  };
+  vk.addEventListener('geometrychange', sync);
+  sync();
+  // i campi nelle Impostazioni stanno nel contenuto che scorre: li porto in vista
+  document.addEventListener('focusin', e => {
+    const el = e.target;
+    if (!el.matches || !el.matches('input, select, textarea') || el.closest('.sheet')) return;
+    setTimeout(() => el.scrollIntoView({ block: 'center', behavior: 'smooth' }), 350);
+  });
+}
+
 async function init() {
   store.set('lastSeenDay', todayStr());
+  setupKeyboard();
   bind();
   render();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
