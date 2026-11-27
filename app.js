@@ -604,7 +604,7 @@ function quickSteps(unit) {
   return [-0.5, 0.5, 1];
 }
 
-function openQty(food, meal, presetQty = null, entry = null) {
+function openQty(food, meal, presetQty = null, entry = null, replace = null) {
   if (!food && !entry) { toast('Alimento non trovato nel catalogo'); return; }
   const unit = food ? food.unita : entry.unita;
   const name = food ? food.nome : entry.alimento;
@@ -612,8 +612,11 @@ function openQty(food, meal, presetQty = null, entry = null) {
   let pasto = entry ? entry.pasto : meal;
   const steps = quickSteps(unit);
   openSheet(`
-    <h2>${esc(name)} ${food && food.tipo === 'ricetta' ? '<span class="badge">ricetta</span>' : ''}</h2>
-    ${entry ? `<div class="chips" id="mealChips">${state.pasti.map(p => `<button class="chip${p === pasto ? ' on' : ''}" data-p="${esc(p)}">${esc(p)}</button>`).join('')}</div>` : `<p class="muted small">In ${esc(meal)} · ${esc(prettyDate(state.date))}</p>`}
+    ${entry
+      ? `<button class="title-btn" id="swap" aria-label="Cambia alimento"><span>${esc(name)}</span> ${food && food.tipo === 'ricetta' ? '<span class="badge">ricetta</span>' : ''}<span class="swap-hint">✎ cambia</span></button>`
+      : `<h2>${esc(name)} ${food && food.tipo === 'ricetta' ? '<span class="badge">ricetta</span>' : ''}</h2>`}
+    ${replace ? `<p class="muted small">Al posto di ${esc(replace.alimento)} · ${esc(replace.pasto)} · ${esc(prettyDate(replace.date))}</p>` : ''}
+    ${entry ? `<div class="chips" id="mealChips">${state.pasti.map(p => `<button class="chip${p === pasto ? ' on' : ''}" data-p="${esc(p)}">${esc(p)}</button>`).join('')}</div>` : (replace ? '' : `<p class="muted small">In ${esc(meal)} · ${esc(prettyDate(state.date))}</p>`)}
     <div class="qty-row">
       <button class="step" data-s="${steps[0]}">−</button>
       <input id="qty" type="number" inputmode="decimal" step="any" min="0" value="${qty}">
@@ -622,7 +625,7 @@ function openQty(food, meal, presetQty = null, entry = null) {
     </div>
     <div class="chips" id="presets"></div>
     <div class="preview" id="prev"></div>
-    <button class="btn" id="ok">${entry ? 'Salva' : 'Aggiungi'}</button>
+    <button class="btn" id="ok">${entry ? 'Salva' : replace ? 'Sostituisci' : 'Aggiungi'}</button>
     ${entry ? '<div style="height:8px"></div><button class="btn danger" id="del">Elimina</button>' : ''}
   `, body => {
     const input = $('#qty', body);
@@ -650,14 +653,57 @@ function openQty(food, meal, presetQty = null, entry = null) {
     $('#ok', body).onclick = () => {
       if (!(qty > 0)) { toast('Inserisci una quantità'); return; }
       if (entry) updateEntry(entry, qty, pasto);
+      else if (replace) { swapEntry(replace, food, qty); toast(`${replace.alimento} → ${food.nome}`); }
       else { addEntry(food, qty, meal); toast(`${food.nome} aggiunto a ${meal}`); }
       closeSheet();
     };
     if (entry) $('#del', body).onclick = () => { closeSheet(); deleteEntry(entry); };
+    if (entry) $('#swap', body).onclick = () => openSwap(entry);
     input.onkeydown = e => { if (e.key === 'Enter') $('#ok', body).click(); };
     upd();
     setTimeout(() => { input.focus(); input.select(); }, 150);
   });
+}
+
+/* Sostituzione dell'alimento di una voce già nel diario */
+function openSwap(entry) {
+  openSheet(`
+    <h2>Cambia ${esc(entry.alimento)}</h2>
+    <p class="muted small">${esc(entry.pasto)} · ${esc(prettyDate(entry.date))}${entry.ora ? ' · ' + esc(entry.ora) : ''}</p>
+    <input class="search" id="q" type="search" placeholder="Cerca l'alimento giusto" autocomplete="off">
+    <div class="results" id="results"></div>
+  `, body => {
+    const q = $('#q', body);
+    const draw = () => {
+      $('#results', body).innerHTML = results(q.value);
+      $$('#results .res[data-new]', body).forEach(b => b.remove());
+      $$('#results .res', body).forEach(b => {
+        b.onclick = () => {
+          const food = byName.get(norm(b.dataset.n));
+          if (!food) return;
+          const keep = food.unita === entry.unita ? entry.quantita : null;
+          openQty(food, entry.pasto, keep, null, entry);
+        };
+      });
+    };
+    q.oninput = draw;
+    draw();
+    setTimeout(() => q.focus(), 150);
+  });
+}
+
+function swapEntry(old, food, qty) {
+  const m = roundAll(compute(food, qty));
+  const entry = {
+    id: uid(), date: old.date, ora: old.ora || '', pasto: old.pasto,
+    alimento: food.nome, quantita: Number(qty), unita: food.unita, ...m,
+  };
+  queue({ type: 'delete', id: old.id });
+  queue({ type: 'add', entry });
+  state.recent = [food.nome, ...state.recent.filter(n => n !== food.nome)].slice(0, 15);
+  store.set('recent', state.recent);
+  render();
+  flush();
 }
 
 function openEdit(entry) {
