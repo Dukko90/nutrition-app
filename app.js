@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-11-27.12';
+const APP_VERSION = '2026-11-28.1';
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
 const state = {
@@ -191,7 +191,16 @@ function queue(op) {
   }
   if (op.type === 'update') {
     const add = state.outbox.find(o => o.type === 'add' && o.entry.id === op.id);
-    if (add) { Object.assign(add.entry, op.patch); saveOutbox(); return; }
+    if (add) { Object.assign(add.entry, op.patch, op.local || {}); saveOutbox(); return; }
+    // un altro aggiornamento della stessa voce ancora in coda (non quello in invio): lo unisco
+    const start = state.syncing ? 1 : 0;
+    const prev = state.outbox.slice(start).find(o => o.type === 'update' && o.id === op.id);
+    if (prev) {
+      Object.assign(prev.patch, op.patch);
+      prev.local = Object.assign(prev.local || {}, op.local || {});
+      saveOutbox();
+      return;
+    }
   }
   state.outbox.push(op);
   saveOutbox();
@@ -482,9 +491,14 @@ function renderDay() {
     const list = mealEntries(entries, p);
     const ghosts = tmpl.filter(g => g.pasto === p);
     const t = sum(list);
-    const real = list.map(e => `<button class="entry${e.pending ? ' pending' : ''}" data-id="${esc(e.id)}">
-          <div class="nm"><div>${esc(e.alimento)}</div><div class="q">${fmt(e.quantita, e.quantita % 1 ? 1 : 0)} ${esc(e.unita)}${e.ora ? ' · ' + esc(e.ora) : ''}</div></div>
-          <span class="k">${fmt(e.kcal)}</span></button>`).join('');
+    const real = list.map(e => `<div class="entry${e.pending ? ' pending' : ''}" data-id="${esc(e.id)}" role="button" tabindex="0">
+          <div class="nm"><div>${esc(e.alimento)}</div><div class="q">${e.ora ? esc(e.ora) : '&nbsp;'}</div></div>
+          <div class="qctl">
+            <button class="qb" data-d="-1" aria-label="Diminuisci">−</button>
+            <span class="qv">${fmt(e.quantita, e.quantita % 1 ? 1 : 0)}<small>${esc(e.unita)}</small></span>
+            <button class="qb" data-d="1" aria-label="Aumenta">+</button>
+          </div>
+          <span class="k">${fmt(e.kcal)}</span></div>`).join('');
     const ghost = ghosts.map(g => `<button class="entry ghost" data-gn="${esc(g.alimento)}" data-gq="${g.quantita}">
           <div class="nm"><div>${esc(g.alimento)}</div><div class="q">0 ${esc(g.unita)} · ieri ${fmt(g.quantita, g.quantita % 1 ? 1 : 0)}</div></div>
           <span class="k">0</span></button>`).join('');
@@ -497,6 +511,13 @@ function renderDay() {
   }).join('');
   $('#emptyHint').hidden = entries.length > 0 || tmpl.length > 0;
 
+  $$('#meals .entry:not(.ghost) .qb').forEach(b => {
+    b.onclick = ev => {
+      ev.stopPropagation();
+      const e = entries.find(x => x.id === b.closest('.entry').dataset.id);
+      if (e) nudgeEntry(e, Number(b.dataset.d));
+    };
+  });
   $$('#meals .entry:not(.ghost)').forEach(b => {
     b.onclick = () => {
       if (drag.justDropped) return;
@@ -644,7 +665,7 @@ function setupDrag() {
   const meals = $('#meals');
   meals.addEventListener('pointerdown', e => {
     const row = e.target.closest('.entry:not(.ghost)');
-    if (!row || e.button > 0 || drag.active) return;
+    if (!row || e.button > 0 || drag.active || e.target.closest('.qctl')) return;
     drag.start = { x: e.clientX, y: e.clientY };
     clearTimeout(drag.timer);
     drag.timer = setTimeout(() => startDrag(row, e.clientY), LONG_PRESS_MS);
@@ -852,7 +873,7 @@ function results(query) {
 /* Quantità */
 function quickSteps(unit) {
   if (['g', 'ml'].includes(unit)) return [-10, 10, 50];
-  return [-0.5, 0.5, 1];
+  return [-1, 1, 1];
 }
 
 function openQty(food, meal, presetQty = null, entry = null, replace = null, hint = null) {
@@ -880,7 +901,7 @@ function openQty(food, meal, presetQty = null, entry = null, replace = null, hin
     ${entry ? '<div style="height:8px"></div><button class="btn danger" id="del">Elimina</button>' : ''}
   `, body => {
     const input = $('#qty', body);
-    const presets = ['g', 'ml'].includes(unit) ? [30, 50, 80, 100, 150, 200, 250] : [0.5, 1, 1.5, 2, 3];
+    const presets = ['g', 'ml'].includes(unit) ? [30, 50, 80, 100, 150, 200, 250] : [0.5, 1, 2, 3, 4];
     $('#presets', body).innerHTML =
       (hint ? `<button class="chip fav" data-v="${hint}">come ieri · ${fmt(hint, hint % 1 ? 1 : 0)} ${esc(unit)}</button>` : '') +
       presets.map(p => `<button class="chip" data-v="${p}">${fmt(p, p % 1 ? 1 : 0)} ${esc(unit)}</button>`).join('');
@@ -897,6 +918,11 @@ function openQty(food, meal, presetQty = null, entry = null, replace = null, hin
         <div><b>${fmt(m.l, 1)}</b><span>lipidi</span></div>`;
     };
     input.oninput = upd;
+    // toccando − / + o le quantità rapide il campo resta attivo e la tastiera non si chiude
+    $$('.step, #presets .chip', body).forEach(b => {
+      b.addEventListener('pointerdown', ev => ev.preventDefault());
+      b.addEventListener('mousedown', ev => ev.preventDefault());
+    });
     $$('.step', body).forEach(b => {
       b.onclick = () => { input.value = Math.max(0, r1((Number(input.value) || 0) + Number(b.dataset.s))); upd(); };
     });
@@ -959,6 +985,16 @@ function swapEntry(old, food, qty) {
   store.set('recent', state.recent);
   render();
   flush();
+}
+
+/** Passo dei pulsanti − / + nel diario: 10 per grammi e millilitri, 1 per le unità. */
+function nudgeStep(unit) { return ['g', 'ml'].includes(unit) ? 10 : 1; }
+
+function nudgeEntry(entry, dir) {
+  const step = nudgeStep(entry.unita);
+  const next = r1((Number(entry.quantita) || 0) + dir * step);
+  if (next <= 0) { deleteEntry(entry); return; } // sotto zero: elimino (con Annulla)
+  updateEntry(entry, next, entry.pasto);
 }
 
 function openEdit(entry) {

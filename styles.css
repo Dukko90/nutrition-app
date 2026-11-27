@@ -305,3 +305,16 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 }
 .drag-on main { overscroll-behavior: none; }
 .meal.drop-target { box-shadow: 0 0 0 2px var(--accent); }
+
+/* Quantità modificabile direttamente nel diario */
+.entry .qctl { display: flex; align-items: center; gap: 2px; flex: none; }
+.entry .qb {
+  width: 32px; height: 32px; border-radius: 10px; border: 1px solid var(--line);
+  background: var(--card); color: var(--accent); font-size: 18px; line-height: 1; padding: 0;
+  touch-action: manipulation;
+}
+.entry .qb:active { background: var(--accent-soft); }
+.entry .qv { min-width: 54px; text-align: center; font-variant-numeric: tabular-nums; font-size: 14px; }
+.entry .qv small { color: var(--muted); font-size: 11px; margin-left: 2px; }
+.entry .k { min-width: 40px; text-align: right; }
+.entry[role=button] { cursor: pointer; }
