@@ -24,6 +24,7 @@ const store = {
 /* Stato                                                               */
 /* ------------------------------------------------------------------ */
 
+const APP_VERSION = '2026-11-27.7';
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
 const state = {
@@ -490,6 +491,7 @@ function renderSettings() {
     ? `${state.foods.length} voci in catalogo${at ? ', aggiornato ' + new Date(at).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' }) : ''}.`
     : 'Inserisci URL e token per collegare il foglio.';
   updateSyncDot();
+  $('#appVersion').textContent = APP_VERSION;
 }
 
 function switchView(v) {
@@ -926,7 +928,20 @@ async function init() {
   setupKeyboard();
   bind();
   render();
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+      .then(reg => reg.update())
+      .catch(() => {});
+    // quando arriva una versione nuova la carico subito, se non sto inserendo qualcosa
+    // (solo se c'era già una versione: alla prima installazione non serve ricaricare)
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloaded || !$('#sheet').hidden) return;
+      reloaded = true;
+      location.reload();
+    });
+  }
   if (!configured()) {
     switchView('settings');
     return;
