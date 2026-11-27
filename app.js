@@ -665,7 +665,7 @@ function openEdit(entry) {
 }
 
 /* Nuovo alimento */
-function openNewFood(pre = {}, meal = defaultMeal()) {
+function openNewFood(pre = {}, meal = null) {
   const cats = [...new Set(state.foods.filter(f => f.tipo === 'alimento').map(f => f.categoria).filter(Boolean))].sort();
   openSheet(`
     <h2>Nuovo alimento</h2>
@@ -683,9 +683,12 @@ function openNewFood(pre = {}, meal = defaultMeal()) {
     </div>
     <label class="field">Categoria<select id="nf-cat"><option value=""></option>${cats.map(c => `<option${pre.categoria === c ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
     ${pre.source ? `<p class="muted small">${esc(pre.source)}</p>` : ''}
-    <button class="btn" id="nf-save">Salva nel foglio e continua</button>
+    <div class="row-btns">
+      <button class="btn ghost" data-mode="only">Salva e basta</button>
+      ${meal ? `<button class="btn" data-mode="log">Salva e aggiungi a ${esc(meal)}</button>` : ''}
+    </div>
   `, body => {
-    $('#nf-save', body).onclick = async () => {
+    const save = async btn => {
       const v = id => $(id, body).value;
       const food = {
         nome: v('#nf-nome').trim(), qta: Number(v('#nf-qta')) || 100, unita: v('#nf-unita'),
@@ -695,8 +698,9 @@ function openNewFood(pre = {}, meal = defaultMeal()) {
       if (!food.nome) { toast('Manca il nome'); return; }
       if (byName.has(norm(food.nome))) { toast('Esiste già un alimento con questo nome'); return; }
       if (!configured()) { toast('Collega prima il foglio nelle Impostazioni'); return; }
-      const btn = $('#nf-save', body);
-      btn.disabled = true; btn.textContent = 'Salvataggio…';
+      const label = btn.textContent;
+      $$('[data-mode]', body).forEach(x => { x.disabled = true; });
+      btn.textContent = 'Salvataggio…';
       try {
         const data = await apiPost('addFood', { food });
         const saved = data.food;
@@ -704,12 +708,15 @@ function openNewFood(pre = {}, meal = defaultMeal()) {
         byName = indexFoods(state.foods);
         store.set('foods', state.foods);
         toast(`${saved.nome} aggiunto agli alimenti`);
-        openQty(saved, meal);
+        if (btn.dataset.mode === 'log') openQty(saved, meal);
+        else closeSheet();
       } catch (err) {
         toast(err.message);
-        btn.disabled = false; btn.textContent = 'Salva nel foglio e continua';
+        $$('[data-mode]', body).forEach(x => { x.disabled = false; });
+        btn.textContent = label;
       }
     };
+    $$('[data-mode]', body).forEach(btn => { btn.onclick = () => save(btn); });
   });
 }
 
@@ -737,7 +744,8 @@ function openScanner(meal) {
         const p = data.product, n = p.nutriments || {};
         const name = [p.product_name_it || p.product_name, p.brands && p.brands.split(',')[0]].filter(Boolean).join(' ').trim();
         const existing = byName.get(norm(name));
-        if (existing) { openQty(existing, meal); return; }
+        if (existing && meal) { openQty(existing, meal); return; }
+        if (existing) { toast(`${existing.nome} è già nel database`); closeSheet(); return; }
         openNewFood({
           nome: name || `Prodotto ${code}`, qta: 100, unita: 'g',
           kcal: r1(n['energy-kcal_100g'] ?? (n.energy_100g ? n.energy_100g / 4.184 : 0)),
@@ -829,6 +837,8 @@ function bind() {
     } catch (err) { toast('Salvati sul telefono, non nel foglio: ' + err.message); }
   };
   $('#syncNow').onclick = () => { flush(); loadDay(state.date); };
+  $('#dbNew').onclick = () => openNewFood({}, null);
+  $('#dbScan').onclick = () => openScanner(null);
 
   window.addEventListener('online', () => { updateSyncDot(); flush(); });
   window.addEventListener('offline', updateSyncDot);
