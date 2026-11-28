@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-11-28.10';
+const APP_VERSION = '2026-11-28.11';
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
 const state = {
@@ -105,6 +105,10 @@ function fmt(n, dec = 0) {
 }
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function monthName(k) {
+  const s = new Date(Number(k.slice(0, 4)), Number(k.slice(5, 7)) - 1, 1).toLocaleDateString('it-IT', { month: 'long', year: 'numeric' });
+  return s.charAt(0).toUpperCase() + s.slice(1);
 }
 function prettyDate(s) {
   const t = todayStr();
@@ -699,7 +703,11 @@ async function renderHistory() {
   const end = todayStr();
   const days = state.histDays;
   const cacheKey = 'hist' + days;
-  const draw = rows => {
+  const draw = data => {
+    // risposta vecchia (solo array di giorni) o nuova { days, giorni, mesi }
+    const rows = Array.isArray(data) ? data : data.days;
+    const giorni = Array.isArray(data) ? data : (data.giorni || data.days);
+    const mesi = Array.isArray(data) ? [] : (data.mesi || []);
     const g = state.obiettivi;
     const gk = g.kcal;
     const max = Math.max(gk.max || 0, gk.min || 0, ...rows.map(r => r.kcal), 500) * 1.1;
@@ -734,10 +742,17 @@ async function renderHistory() {
         <div><b>${fmt(avg('c'))}</b><span>carboidrati g</span></div>
         <div><b>${fmt(avg('l'))}</b><span>lipidi g</span></div>
       </div>`;
-    $('#histList').innerHTML = rows.slice().reverse().map(r => `<div class="li">
+    // giorni non ancora condensati (dal più recente), poi i mesi condensati
+    $('#histList').innerHTML = '<h2>Giorni</h2>' + giorni.slice().reverse().map(r => `<div class="li">
       <button data-date="${r.date}">${esc(prettyDate(r.date))}</button>
       <span>${r.kcal ? fmt(r.kcal) + ' kcal · P ' + fmt(r.p) + ' C ' + fmt(r.c) + ' L ' + fmt(r.l) : '<span class="muted">-</span>'}</span>
     </div>`).join('');
+    const box = $('#histMonths');
+    box.hidden = !mesi.length;
+    box.innerHTML = mesi.length ? '<h2>Mesi</h2><p class="muted small">Media al giorno sui giorni registrati. Dal 15 di ogni mese il mese precedente viene condensato qui.</p>' + mesi.map(m => `<div class="li month">
+      <div><b>${esc(monthName(m.mese))}</b><small>${m.giorni} ${m.giorni === 1 ? 'giorno registrato' : 'giorni registrati'}</small></div>
+      <span>${m.giorni ? fmt(m.kcal) + ' kcal · P ' + fmt(m.p) + ' C ' + fmt(m.c) + ' L ' + fmt(m.l) : '<span class="muted">-</span>'}</span>
+    </div>`).join('') : '';
     $$('#histList button').forEach(b => {
       b.onclick = () => { state.date = b.dataset.date; switchView('day'); loadDay(state.date); };
     });
@@ -748,8 +763,9 @@ async function renderHistory() {
   if (!configured()) return;
   try {
     const data = await apiGet('history', { days, end });
-    store.set(cacheKey, data.days);
-    if (state.view === 'history' && state.histDays === days) draw(data.days);
+    const keep = { days: data.days, giorni: data.giorni || data.days, mesi: data.mesi || [] };
+    store.set(cacheKey, keep);
+    if (state.view === 'history' && state.histDays === days) draw(keep);
   } catch (err) {
     if (!cached) $('#histChart').innerHTML = `<p class="muted center">${esc(err.message)}</p>`;
   }

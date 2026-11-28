@@ -20,6 +20,8 @@ index.html, app.js, sw.js                    apps-script/Code.gs          Nutrit
 | Alimenti | Database degli alimenti: valori riferiti a "Q.tà rif." nell'unità indicata |
 | Ricette | Una riga per ricetta: porzioni e valori **per porzione**, calcolati dalle formule |
 | Ingredienti | Righe ricetta → ingrediente → quantità (della ricetta intera). Gli ingredienti non presenti in Alimenti sono evidenziati in rosso |
+| Mesi | Una riga per ogni mese condensato: giorni registrati, media al giorno e totali di kcal e macro (si crea da sola alla prima condensazione) |
+| Archivio | Le righe del Diario dei mesi condensati, con le stesse colonne (si crea da sola) |
 | Impostazioni | Obiettivi giornalieri come minimo e/o massimo (celle gialle: solo minimo = quota da superare, solo massimo = tetto, entrambi = intervallo), elenco pasti, alimenti abituali per pasto, template di inizio giorno (colonne J:L: pasto, alimento, quantità abituale) |
 
 Per aggiungere una ricetta: scrivi gli ingredienti in **Ingredienti** (con il nome della ricetta nella colonna A) e una riga con nome e porzioni in **Ricette**. I valori si calcolano da soli e l'app la vede al prossimo "Aggiorna catalogo".
@@ -33,10 +35,11 @@ Per aggiungere una ricetta: scrivi gli ingredienti in **Ingredienti** (con il no
 3. Nelle **Impostazioni progetto** (icona ingranaggio) imposta il fuso orario *Europe/Rome* (oppure spunta "Mostra file manifest appsscript.json" e incolla [`apps-script/appsscript.json`](apps-script/appsscript.json)).
 4. Torna all'editor, scegli la funzione **`setup`** in alto e premi **Esegui**. Autorizza l'accesso al foglio. Nel log compare `TOKEN: ...`: copialo.
 5. (Facoltativo) Esegui **`test`**: il log deve mostrare il numero di alimenti e ricette.
-6. **Esegui il deployment → Nuovo deployment** → tipo **Applicazione web**:
+6. Scegli la funzione **`installaTrigger`** e premi **Esegui** (va fatto una volta sola): installa il trigger che ogni notte condensa i mesi chiusi (vedi *Storico*).
+7. **Esegui il deployment → Nuovo deployment** → tipo **Applicazione web**:
    - Esegui come: **Me**
    - Chi ha accesso: **Chiunque**
-7. Copia l'**URL dell'applicazione web** (finisce con `/exec`).
+8. Copia l'**URL dell'applicazione web** (finisce con `/exec`).
 
 "Chiunque" serve perché il telefono possa chiamare lo script senza login Google; senza il token però lo script risponde solo con un errore.
 
@@ -63,6 +66,15 @@ Repo → **Settings → Pages** → *Source*: **Deploy from a branch**, branch `
 - **Impostazioni → Database alimenti** aggiunge un alimento al foglio senza metterlo nel diario; dalla ricerca puoi scegliere tra "Salva e basta" e "Salva e aggiungi".
 - **▥** nella ricerca apre il lettore di codici a barre: i valori arrivano da Open Food Facts e vanno controllati con l'etichetta prima di salvare. La lettura con la fotocamera funziona solo su Chrome (Firefox non ha l'API BarcodeDetector): su Firefox si scrive il codice EAN a mano.
 - Il pallino in alto a destra: verde = sincronizzato, giallo = modifiche in coda, rosso = offline.
+
+## Storico
+
+- Lo **Storico** mostra il grafico degli ultimi 7/14/30 giorni, poi i **giorni** non ancora condensati e sotto i **mesi** condensati (media al giorno sui giorni registrati).
+- Dal **15 di ogni mese** il mese precedente viene condensato: i suoi totali diventano una riga della scheda **Mesi** e le sue righe si spostano dal **Diario** all'**Archivio**. Prima del 15 vedi quindi i giorni del mese scorso e di quello corrente, dopo il 15 solo quelli del mese corrente.
+- Lo fa il trigger notturno (`installaTrigger`, una volta sola): gira ogni notte tra le 3 e le 4 e lavora solo quando c'è un mese da chiudere, quindi se un 15 salta recupera la notte dopo. Se il trigger manca, la condensazione parte comunque alla prima apertura dello Storico dopo il 15.
+- Perché: lo script legge tutto il Diario a ogni richiesta, quindi tenerlo corto (al massimo un mese e mezzo) mantiene l'app veloce. L'Archivio si legge solo in casi rari (un giorno vecchio aperto dall'app, una voce archiviata modificata, il grafico a 30 giorni subito dopo il 15) e solo per la parte che serve.
+- I giorni archiviati restano consultabili e modificabili dall'app; se modifichi o elimini una voce archiviata, la riga del mese in **Mesi** si ricalcola.
+- Dall'editor: **`anteprimaCondensazione`** mostra nel log cosa verrebbe condensato senza toccare il foglio; **`condensaMesi`** la esegue subito.
 
 ## Aggiornare il backend
 

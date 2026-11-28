@@ -12,6 +12,8 @@ const SH = {
   ALIMENTI: 'Alimenti',
   RICETTE: 'Ricette',
   IMPOSTAZIONI: 'Impostazioni',
+  MESI: 'Mesi',         // un riepilogo per ogni mese condensato
+  ARCHIVIO: 'Archivio', // le righe del Diario dei mesi condensati
 };
 const DIARIO_COLS = 14; // A:N (N = ordine nel pasto)
 const TPL_COL = 10;     // Impostazioni J:L = template di inizio giorno (pasto, alimento, quantità), dalla riga 4
@@ -46,6 +48,36 @@ function test() {
     b.foods.filter(f => f.tipo === 'ricetta').length, b.pasti.join(', '));
 }
 
+/**
+ * Da eseguire UNA volta dall'editor: installa il trigger che ogni notte
+ * (tra le 3 e le 4) condensa i mesi chiusi. Rieseguirla non crea doppioni.
+ */
+function installaTrigger() {
+  ScriptApp.getProjectTriggers()
+    .filter(t => t.getHandlerFunction() === 'condensaMesi')
+    .forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('condensaMesi').timeBased().everyDays(1).atHour(3).inTimezone(TZ).create();
+  Logger.log('Trigger installato: condensaMesi ogni notte alle 3.');
+}
+
+/** Lanciata dal trigger notturno (o a mano): condensa i mesi chiusi, se ce ne sono. */
+function condensaMesi() {
+  const r = withLock_(() => condensa_(new Date(), false));
+  Logger.log(r.mesi.length
+    ? 'Condensati: ' + r.mesi.join(', ') + ' (' + r.righe + ' righe spostate in Archivio)'
+    : 'Niente da condensare.');
+  return r;
+}
+
+/** Mostra cosa farebbe condensaMesi() senza scrivere nulla nel foglio. */
+function anteprimaCondensazione() {
+  const r = condensa_(new Date(), true);
+  Logger.log(r.mesi.length
+    ? 'Verrebbero condensati: ' + r.mesi.join(', ') + ' (' + r.righe + ' righe da spostare in Archivio)'
+    : 'Oggi non c\'è niente da condensare (resta in giorni tutto dal ' + r.aperto + ').');
+  return r;
+}
+
 /* ------------------------------------------------------------------ */
 /* Entry points                                                        */
 /* ------------------------------------------------------------------ */
@@ -75,7 +107,7 @@ function handle_(req) {
       case 'day':
         return json_({ ok: true, date: req.date, entries: day_(req.date) });
       case 'history':
-        return json_({ ok: true, days: history_(Number(req.days) || 14, req.end) });
+        return json_(Object.assign({ ok: true }, history_(Number(req.days) || 14, req.end)));
       case 'add':
         return json_({ ok: true, entries: withLock_(() => add_(req.entries || [])) });
       case 'update':
@@ -295,30 +327,77 @@ function rowToEntry_(r) {
 
 function day_(date) {
   parseDate_(date);
-  return diarioRows_().rows.filter(r => r[3] && cellDate_(r[0]) === date).map(rowToEntry_);
+  const found = diarioRows_().rows.filter(r => r[3] && cellDate_(r[0]) === date);
+  // un giorno di un mese già condensato sta nell'Archivio (caso raro: lettura completa)
+  if (!found.length && mesiRows_().byKey[date.slice(0, 7)]) {
+    return archivioRows_().rows.filter(r => r[3] && cellDate_(r[0]) === date).map(rowToEntry_);
+  }
+  return found.map(rowToEntry_);
 }
 
+/**
+ * Storico per l'app.
+ *  days:   gli ultimi N giorni fino a "end" (per il grafico)
+ *  giorni: tutti i giorni non ancora condensati, fino a "end"
+ *  mesi:   i mesi condensati, dal più recente
+ */
 function history_(days, end) {
   days = Math.max(1, Math.min(days, 366));
-  const endDate = end ? parseDate_(end) : parseDate_(fmtDate_(new Date()));
+  const now = new Date();
+  const diario = condensaSeServe_(now);
+  const endDate = end ? parseDate_(end) : parseDate_(fmtDate_(now));
+  const endStr = fmtDate_(endDate);
+  const mesi = mesiRows_().byKey;
+  const rows = diario.rows.filter(r => r[3]);
+
+  // primo giorno "sciolto": l'inizio del primo mese aperto (o di un mese più vecchio non ancora condensato)
+  const aperto = primoMeseAperto_(now);
+  let startKey = aperto;
+  let firstDate = '';
+  rows.forEach(r => {
+    const k = cellDate_(r[0]);
+    if (!k || mesi[k.slice(0, 7)]) return;
+    if (k.slice(0, 7) < startKey) startKey = k.slice(0, 7);
+    if (!firstDate || k < firstDate) firstDate = k;
+  });
+  let giorniStart = startKey + '-01';
+  // all'inizio, senza mesi condensati, non mostro i giorni prima della prima voce
+  if (!Object.keys(mesi).length) {
+    if (!firstDate) giorniStart = endStr;
+    else if (firstDate > giorniStart) giorniStart = firstDate;
+  }
+  if (giorniStart > endStr) giorniStart = endStr;
+
+  const windowStart = fmtDate_(new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate() - days + 1));
+  const from = windowStart < giorniStart ? windowStart : giorniStart;
+  // il grafico può risalire a un mese già archiviato: leggo solo la coda dell'Archivio
+  const all = windowStart < giorniStart ? senzaDoppioni_(rows, archivioDal_(windowStart)) : rows;
+
   const out = {};
-  const order = [];
-  for (let i = days - 1; i >= 0; i--) {
-    const d = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate() - i);
+  for (let d = parseDate_(from); fmtDate_(d) <= endStr; d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1)) {
     const k = fmtDate_(d);
-    order.push(k);
     out[k] = { date: k, kcal: 0, p: 0, c: 0, l: 0, n: 0 };
   }
-  diarioRows_().rows.forEach(r => {
-    const k = cellDate_(r[0]);
-    const t = out[k];
+  all.forEach(r => {
+    const t = out[cellDate_(r[0])];
     if (!t || !r[3]) return;
     t.kcal += num_(r[6]); t.p += num_(r[7]); t.c += num_(r[8]); t.l += num_(r[9]); t.n += 1;
   });
-  return order.map(k => {
+  const keys = Object.keys(out).sort();
+  const pick = k => {
     const t = out[k];
     return { date: k, kcal: round2_(t.kcal), p: round2_(t.p), c: round2_(t.c), l: round2_(t.l), n: t.n };
-  });
+  };
+  return {
+    days: keys.filter(k => k >= windowStart).map(pick),
+    giorni: keys.filter(k => k >= giorniStart).map(pick),
+    mesi: Object.keys(mesi).sort().reverse().map(k => {
+      const m = mesi[k];
+      const avg = v => (m.giorni ? round2_(v / m.giorni) : 0);
+      return { mese: k, giorni: m.giorni, n: m.n, kcal: avg(m.kcal), p: avg(m.p), c: avg(m.c), l: avg(m.l),
+        tot: { kcal: round2_(m.kcal), p: round2_(m.p), c: round2_(m.c), l: round2_(m.l) } };
+    }),
+  };
 }
 
 function add_(entries) {
@@ -377,9 +456,17 @@ function findRow_(d, id) {
 
 function update_(req) {
   const d = diarioRows_();
-  const rowNum = findRow_(d, req.id);
-  if (rowNum < 0) throw new Error('Voce non trovata');
-  const r = d.rows[rowNum - 2];
+  let rowNum = findRow_(d, req.id);
+  let sheet = d.sheet;
+  let r;
+  let archiviata = false;
+  if (rowNum >= 0) {
+    r = d.rows[rowNum - 2];
+  } else {
+    const a = trovaInArchivio_(req.id);
+    if (!a) throw new Error('Voce non trovata');
+    sheet = a.sheet; rowNum = a.rowNum; r = a.row; archiviata = true;
+  }
   if (req.pasto) r[2] = req.pasto;
   if (req.quantita !== undefined) {
     const food = catalog_().byName[key_(r[3])];
@@ -395,11 +482,12 @@ function update_(req) {
     }
     r[4] = newQ; r[6] = m.kcal; r[7] = m.p; r[8] = m.c; r[9] = m.l; r[10] = m.ins; r[11] = m.sat;
   }
-  d.sheet.getRange(rowNum, 3, 1, 10).setValues([r.slice(2, 12)]);
+  sheet.getRange(rowNum, 3, 1, 10).setValues([r.slice(2, 12)]);
   if (req.ordine !== undefined) {
     r[13] = req.ordine === null || req.ordine === '' ? '' : num_(req.ordine);
-    d.sheet.getRange(rowNum, 14).setValue(r[13]);
+    sheet.getRange(rowNum, 14).setValue(r[13]);
   }
+  if (archiviata) ricalcolaMese_(rowMonth_(r));
   return rowToEntry_(r);
 }
 
@@ -407,7 +495,6 @@ function update_(req) {
 function reorder_(items) {
   if (!items.length) return 0;
   const d = diarioRows_();
-  if (!d.rows.length) return 0;
   const want = {};
   items.forEach(it => { if (it && it.id) want[String(it.id)] = num_(it.ordine); });
   let n = 0;
@@ -417,15 +504,313 @@ function reorder_(items) {
     return [r[13] === undefined ? '' : r[13]];
   });
   if (n) d.sheet.getRange(2, 14, col.length, 1).setValues(col);
+  // voci di un giorno archiviato (caso raro)
+  if (n < Object.keys(want).length) {
+    const ids = Object.keys(want).filter(id => !d.rows.some(r => String(r[12]) === id));
+    ids.forEach(id => {
+      const a = trovaInArchivio_(id);
+      if (a) { a.sheet.getRange(a.rowNum, 14).setValue(want[id]); n++; }
+    });
+  }
   return n;
 }
 
 function delete_(id) {
   const d = diarioRows_();
   const rowNum = findRow_(d, id);
-  if (rowNum < 0) return false; // già eliminata
-  d.sheet.deleteRow(rowNum);
+  if (rowNum >= 0) {
+    d.sheet.deleteRow(rowNum);
+    return true;
+  }
+  const a = trovaInArchivio_(id);
+  if (!a) return false; // già eliminata
+  a.sheet.deleteRow(a.rowNum);
+  ricalcolaMese_(rowMonth_(a.row));
   return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* Storico: condensazione mensile (schede Mesi e Archivio)             */
+/* ------------------------------------------------------------------ */
+/*
+ * Dal 15 di ogni mese il mese precedente viene "chiuso": i suoi totali
+ * finiscono in una riga della scheda Mesi e le sue righe del Diario si
+ * spostano nella scheda Archivio. Il Diario resta così sempre corto
+ * (al massimo un mese e mezzo), ed è l'unica scheda che lo script legge
+ * per intero a ogni richiesta. L'Archivio si legge solo in casi rari:
+ * un giorno vecchio aperto dall'app, una voce archiviata modificata,
+ * e il grafico a 30 giorni subito dopo il 15 (solo la coda della scheda).
+ */
+
+const GIORNO_CONDENSA = 15;
+const MESI_COLS = 12;
+const MESI_HEAD = ['Mese', 'Giorni', 'Kcal/giorno', 'Prot/giorno', 'Carb/giorno', 'Lip/giorno',
+  'Kcal totali', 'Prot totali', 'Carb totali', 'Lip totali', 'Voci', 'Condensato il'];
+const ARCHIVIO_BLOCCO = 400; // righe lette per volta dalla coda dell'Archivio
+
+/** yyyy-MM del primo mese che resta in giorni: prima del 15 il mese scorso, dal 15 quello corrente. */
+function primoMeseAperto_(now) {
+  const t = fmtDate_(now);
+  let y = Number(t.slice(0, 4));
+  let m = Number(t.slice(5, 7));
+  if (Number(t.slice(8, 10)) < GIORNO_CONDENSA) {
+    m -= 1;
+    if (!m) { m = 12; y -= 1; }
+  }
+  return y + '-' + ('0' + m).slice(-2);
+}
+
+function cellMonth_(v) {
+  if (v instanceof Date) return Utilities.formatDate(v, TZ, 'yyyy-MM');
+  const s = String(v || '').trim();
+  const iso = /^(\d{4})-(\d{2})/.exec(s);
+  if (iso) return iso[1] + '-' + iso[2];
+  const it = /^(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(s); // 01/10/2026
+  return it ? it[3] + '-' + ('0' + it[2]).slice(-2) : '';
+}
+
+function rowMonth_(r) {
+  return cellDate_(r[0]).slice(0, 7);
+}
+
+/** Totali di un insieme di righe del Diario; contano solo i giorni con kcal > 0. */
+function statMese_(rows) {
+  const perDay = {};
+  const t = { giorni: 0, kcal: 0, p: 0, c: 0, l: 0, n: 0 };
+  rows.forEach(r => {
+    if (!r[3]) return;
+    const k = cellDate_(r[0]);
+    perDay[k] = (perDay[k] || 0) + num_(r[6]);
+    t.kcal += num_(r[6]); t.p += num_(r[7]); t.c += num_(r[8]); t.l += num_(r[9]); t.n += 1;
+  });
+  t.giorni = Object.keys(perDay).filter(k => perDay[k] > 0).length;
+  return t;
+}
+
+/** Unisce righe di Diario e Archivio senza contare due volte la stessa voce (stesso ID). */
+function senzaDoppioni_(a, b) {
+  const seen = {};
+  const out = [];
+  a.concat(b).forEach(r => {
+    const id = String(r[12] || '');
+    if (id && seen[id]) return;
+    if (id) seen[id] = true;
+    out.push(r);
+  });
+  return out;
+}
+
+function mesiRows_() {
+  const s = ss_().getSheetByName(SH.MESI);
+  const byKey = {};
+  if (s && s.getLastRow() > 1) {
+    s.getRange(2, 1, s.getLastRow() - 1, MESI_COLS).getValues().forEach(r => {
+      const k = cellMonth_(r[0]);
+      if (!k) return;
+      byKey[k] = { giorni: num_(r[1]), kcal: num_(r[6]), p: num_(r[7]), c: num_(r[8]), l: num_(r[9]),
+        n: num_(r[10]), at: r[11] };
+    });
+  }
+  return { sheet: s, byKey: byKey };
+}
+
+/** Riscrive la scheda Mesi (dal più recente), creandola se manca. */
+function scriviMesi_(byKey) {
+  const keys = Object.keys(byKey).sort().reverse();
+  const s = ss_().getSheetByName(SH.MESI) || creaMesi_();
+  const rows = keys.map(k => {
+    const m = byKey[k];
+    const avg = v => (m.giorni ? round2_(v / m.giorni) : 0);
+    return [new Date(Number(k.slice(0, 4)), Number(k.slice(5, 7)) - 1, 1), m.giorni,
+      avg(m.kcal), avg(m.p), avg(m.c), avg(m.l),
+      round2_(m.kcal), round2_(m.p), round2_(m.c), round2_(m.l), m.n, m.at || ''];
+  });
+  const need = 1 + Math.max(rows.length, 1); // intestazione + righe (almeno una)
+  const max = s.getMaxRows();
+  if (max < need) s.insertRowsAfter(max, need - max);
+  if (max > need) s.deleteRows(need + 1, max - need);
+  s.getRange(2, 1, need - 1, MESI_COLS).clearContent();
+  if (rows.length) s.getRange(2, 1, rows.length, MESI_COLS).setValues(rows);
+  stileMesi_(s, need);
+}
+
+function creaMesi_() {
+  const ss = ss_();
+  const diario = sheet_(SH.DIARIO);
+  const s = ss.insertSheet(SH.MESI, diario.getIndex()); // subito dopo il Diario
+  if (s.getMaxColumns() > MESI_COLS) s.deleteColumns(MESI_COLS + 1, s.getMaxColumns() - MESI_COLS);
+  s.setHiddenGridlines(true);
+  s.setFrozenRows(1);
+  s.getRange(1, 1, 1, MESI_COLS).setValues([MESI_HEAD])
+    .setFontColor('#ffffff').setFontWeight('bold').setBackground('#24292f')
+    .setHorizontalAlignment('center').setVerticalAlignment('middle').setWrap(true);
+  s.setRowHeight(1, 34);
+  [130, 64, 92, 92, 92, 92, 96, 96, 96, 96, 64, 130].forEach((w, i) => s.setColumnWidth(i + 1, w));
+  return s;
+}
+
+/** Stile Primer chiaro: righe alterne, bordi tenui, formati dei numeri. */
+function stileMesi_(s, need) {
+  s.getBandings().forEach(b => b.remove());
+  const all = s.getRange(1, 1, need, MESI_COLS);
+  all.applyRowBanding(SpreadsheetApp.BandingTheme.LIGHT_GREY, true, false)
+    .setHeaderRowColor('#24292f').setFirstRowColor('#ffffff').setSecondRowColor('#f6f8fa');
+  all.setBorder(true, true, true, true, true, true, '#d1d9e0', SpreadsheetApp.BorderStyle.SOLID);
+  const n = need - 1;
+  s.getRange(2, 1, n, MESI_COLS).setFontColor('#24292f').setVerticalAlignment('middle');
+  s.getRange(2, 1, n, 1).setNumberFormat('mmmm yyyy').setFontWeight('bold').setHorizontalAlignment('left');
+  s.getRange(2, 2, n, 1).setNumberFormat('0').setHorizontalAlignment('center');
+  s.getRange(2, 3, n, 1).setNumberFormat('#,##0').setFontWeight('bold').setFontColor('#0969da');
+  s.getRange(2, 4, n, 3).setNumberFormat('#,##0.0');
+  s.getRange(2, 7, n, 1).setNumberFormat('#,##0');
+  s.getRange(2, 8, n, 3).setNumberFormat('#,##0.0');
+  s.getRange(2, 11, n, 1).setNumberFormat('0').setHorizontalAlignment('center');
+  s.getRange(2, 12, n, 1).setNumberFormat('dd/mm/yyyy hh:mm').setHorizontalAlignment('center');
+}
+
+/** Scheda Archivio: copia vuota del Diario (stesse colonne, bande, formati e convalide). */
+function archivio_(crea) {
+  const ss = ss_();
+  let s = ss.getSheetByName(SH.ARCHIVIO);
+  if (s || !crea) return s;
+  s = sheet_(SH.DIARIO).copyTo(ss).setName(SH.ARCHIVIO);
+  const last = s.getLastRow();
+  if (last > 1) s.getRange(2, 1, last - 1, s.getMaxColumns()).clearContent();
+  if (s.getMaxRows() > 2) s.deleteRows(3, s.getMaxRows() - 2); // intestazione + una riga di scorta
+  return s;
+}
+
+function archivioRows_() {
+  const s = archivio_(false);
+  if (!s || s.getLastRow() < 2) return { sheet: s, rows: [] };
+  return { sheet: s, rows: s.getRange(2, 1, s.getLastRow() - 1, DIARIO_COLS).getValues() };
+}
+
+/**
+ * Righe dell'Archivio dalla data indicata in poi, leggendo solo la coda
+ * della scheda (le righe sono in ordine di mese): il costo non cresce con gli anni.
+ */
+function archivioDal_(from) {
+  const s = archivio_(false);
+  if (!s) return [];
+  let end = s.getLastRow();
+  let out = [];
+  while (end > 1) {
+    const start = Math.max(2, end - ARCHIVIO_BLOCCO + 1);
+    const block = s.getRange(start, 1, end - start + 1, DIARIO_COLS).getValues();
+    out = block.concat(out);
+    const first = cellDate_(block[0][0]);
+    if (first && first < from) break;
+    end = start - 1;
+  }
+  return out.filter(r => cellDate_(r[0]) >= from);
+}
+
+/** Cerca una voce nell'Archivio per ID senza leggere tutta la scheda. */
+function trovaInArchivio_(id) {
+  const s = archivio_(false);
+  if (!s || !id || s.getLastRow() < 2) return null;
+  const cell = s.getRange(2, 13, s.getLastRow() - 1, 1).createTextFinder(String(id)).matchEntireCell(true).findNext();
+  if (!cell) return null;
+  const rowNum = cell.getRow();
+  return { sheet: s, rowNum: rowNum, row: s.getRange(rowNum, 1, 1, DIARIO_COLS).getValues()[0] };
+}
+
+/** Ricalcola la riga di un mese già condensato (dopo una modifica a una voce archiviata). */
+function ricalcolaMese_(k) {
+  const mesi = mesiRows_();
+  if (!mesi.byKey[k]) return;
+  const rows = senzaDoppioni_(
+    diarioRows_().rows.filter(r => rowMonth_(r) === k),
+    archivioRows_().rows.filter(r => rowMonth_(r) === k));
+  const st = statMese_(rows);
+  st.at = new Date();
+  mesi.byKey[k] = st;
+  scriviMesi_(mesi.byKey);
+}
+
+/** Mesi chiusi che hanno ancora righe nel Diario: { 'yyyy-MM': [indici delle righe] }. */
+function daCondensare_(d, aperto) {
+  const out = {};
+  d.rows.forEach((r, i) => {
+    if (!r[3] && !r[12]) return;
+    const k = rowMonth_(r);
+    if (!/^\d{4}-\d{2}$/.test(k) || k >= aperto) return;
+    (out[k] = out[k] || []).push(i);
+  });
+  return out;
+}
+
+/**
+ * Condensa i mesi chiusi. Idempotente: se si interrompe a metà, il giro
+ * successivo riparte senza doppioni (le voci già archiviate si riconoscono dall'ID).
+ */
+function condensa_(now, prova) {
+  const aperto = primoMeseAperto_(now);
+  const d = diarioRows_();
+  const gruppi = daCondensare_(d, aperto);
+  const keys = Object.keys(gruppi).sort();
+  const indici = [].concat.apply([], keys.map(k => gruppi[k])).sort((a, b) => a - b);
+  const res = { aperto: aperto, mesi: keys, righe: indici.length };
+  if (!keys.length || prova) return res;
+
+  const mesi = mesiRows_();
+  // 1) copia in Archivio le righe che non ci sono già
+  const arch = archivio_(true);
+  const giaArchiviati = {};
+  if (arch.getLastRow() > 1) {
+    arch.getRange(2, 13, arch.getLastRow() - 1, 1).getValues().forEach(r => { if (r[0]) giaArchiviati[String(r[0])] = true; });
+  }
+  const daCopiare = indici.filter(i => !d.rows[i][12] || !giaArchiviati[String(d.rows[i][12])]);
+  blocchi_(daCopiare).forEach(b => {
+    const target = arch.getLastRow() + 1;
+    ensureRows_(arch, target + b.len - 1);
+    // copyTo tra schede dello stesso file conserva valori e formati identici (date, ore)
+    d.sheet.getRange(b.start + 2, 1, b.len, DIARIO_COLS).copyTo(arch.getRange(target, 1), { contentsOnly: true });
+  });
+  const extra = arch.getMaxRows() - arch.getLastRow() - 1;
+  if (extra > 0) arch.deleteRows(arch.getLastRow() + 2, extra); // tieni solo una riga di scorta
+
+  // 2) riepilogo in Mesi (se il mese c'era già, ricalcolo includendo le voci archiviate prima)
+  const archRows = keys.some(k => mesi.byKey[k]) ? archivioRows_().rows : [];
+  keys.forEach(k => {
+    const st = statMese_(senzaDoppioni_(gruppi[k].map(i => d.rows[i]), archRows.filter(r => rowMonth_(r) === k)));
+    st.at = now;
+    mesi.byKey[k] = st;
+  });
+  scriviMesi_(mesi.byKey);
+
+  // 3) togli le righe dal Diario, dal basso verso l'alto
+  const s = d.sheet;
+  if (s.getMaxRows() - indici.length < 3) s.insertRowsAfter(s.getMaxRows() - 1, 10);
+  blocchi_(indici).reverse().forEach(b => s.deleteRows(b.start + 2, b.len));
+  return res;
+}
+
+/** Raggruppa indici ordinati in blocchi contigui: [{ start, len }]. */
+function blocchi_(idx) {
+  const out = [];
+  idx.forEach(i => {
+    const last = out[out.length - 1];
+    if (last && last.start + last.len === i) last.len++;
+    else out.push({ start: i, len: 1 });
+  });
+  return out;
+}
+
+/**
+ * Se ci sono mesi chiusi ancora nel Diario, li condensa subito (rete di sicurezza
+ * se il trigger non è installato). Restituisce il Diario aggiornato.
+ */
+function condensaSeServe_(now) {
+  const d = diarioRows_();
+  if (!Object.keys(daCondensare_(d, primoMeseAperto_(now))).length) return d; // caso normale: una sola lettura
+  try {
+    withLock_(() => condensa_(now, false));
+  } catch (err) {
+    console.error('Condensazione non riuscita: ' + err);
+  }
+  return diarioRows_();
 }
 
 /* ------------------------------------------------------------------ */
