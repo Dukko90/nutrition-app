@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-11-28.8';
+const APP_VERSION = '2026-11-28.9';
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
 const state = {
@@ -131,14 +131,25 @@ function defaultMeal() {
   return state.pasti.includes(want) ? want : state.pasti[0];
 }
 
-let toastTimer;
+let toastTimer, toastFade;
+/** Nasconde l'avviso con una rapida dissolvenza. */
+function hideToast() {
+  const t = $('#toast');
+  clearTimeout(toastTimer);
+  if (t.hidden) return;
+  t.classList.add('out');
+  clearTimeout(toastFade);
+  toastFade = setTimeout(() => { t.hidden = true; t.classList.remove('out'); }, 250);
+}
 function toast(msg, action) {
   const t = $('#toast');
+  clearTimeout(toastFade);
+  t.classList.remove('out');
   t.innerHTML = esc(msg) + (action ? ` <button>${esc(action.label)}</button>` : '');
   t.hidden = false;
-  if (action) $('button', t).onclick = () => { t.hidden = true; action.fn(); };
+  if (action) $('button', t).onclick = () => { hideToast(); action.fn(); };
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, action ? 5000 : 2800);
+  toastTimer = setTimeout(hideToast, action ? 5000 : 2800);
 }
 
 /* ------------------------------------------------------------------ */

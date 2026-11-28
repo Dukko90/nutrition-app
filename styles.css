@@ -280,7 +280,10 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
   position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(150px + var(--safe-b)); z-index: 60;
   background: var(--toast-bg); color: var(--toast-fg); padding: 10px 16px; border-radius: 8px; font-size: 14px;
   max-width: 90vw; box-shadow: 0 6px 20px rgba(0,0,0,.25);
+  transition: opacity .25s ease; animation: toast-in .15s ease-out;
 }
+.toast.out { opacity: 0; pointer-events: none; }
+@keyframes toast-in { from { opacity: 0; } to { opacity: 1; } }
 .toast button { border: 0; background: none; color: var(--toast-act); font-weight: 700; margin-left: 10px; }
 
 /* Tastiera sovrapposta (Chrome Android): il foglio resta ancorato in basso e si allunga
