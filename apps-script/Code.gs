@@ -204,8 +204,9 @@ function round2_(n) {
   return Math.round(n * 100) / 100;
 }
 
+/** Chiave per confrontare i nomi: come nell'app, maiuscole, spazi agli estremi e accenti non contano. */
 function key_(name) {
-  return String(name || '').trim().toLowerCase();
+  return String(name || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
 }
 
 /**
