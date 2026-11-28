@@ -17,8 +17,8 @@ index.html, app.js, sw.js                    apps-script/Code.gs          Nutrit
 |---|---|
 | Dashboard | Riepilogo del giorno (C2 = data), ripartizione per pasto, ultimi 14 giorni con grafico |
 | Diario | Una riga per alimento mangiato: data, ora, pasto, alimento, quantità, macro (valori fissati al momento dell'inserimento), ID, ordine nel pasto |
-| Alimenti | Database degli alimenti: valori riferiti a "Q.tà rif." nell'unità indicata |
-| Ricette | Una riga per ricetta: porzioni e valori **per porzione**, calcolati dalle formule |
+| Alimenti | Database degli alimenti: valori riferiti a "Q.tà rif." nell'unità indicata. Colonna K **Passo** (facoltativa): di quanto cambiano i pulsanti − / + dell'app per quell'alimento |
+| Ricette | Una riga per ricetta: porzioni e valori **per porzione**, calcolati dalle formule. Colonna J **Passo** (facoltativa), in porzioni |
 | Ingredienti | Righe ricetta → ingrediente → quantità (della ricetta intera). Gli ingredienti non presenti in Alimenti sono evidenziati in rosso |
 | Mesi | Una riga per ogni mese condensato: giorni registrati, media al giorno e totali di kcal e macro (si crea da sola alla prima condensazione) |
 | Archivio | Le righe del Diario dei mesi condensati, con le stesse colonne (si crea da sola) |
@@ -61,7 +61,7 @@ Repo → **Settings → Pages** → *Source*: **Deploy from a branch**, branch `
 - Il template si modifica in **Impostazioni → Template di inizio giorno**: **+ Aggiungi** cerca un alimento, − / + cambiano la quantità abituale, × toglie una voce (con Annulla), **Copia da oggi** lo sostituisce con il diario del giorno mostrato. Si salva nel foglio (Impostazioni, colonne J:L), dove puoi anche modificarlo a mano.
 - **↻ ieri** su un pasto copia in un colpo le voci dello stesso pasto del giorno prima, con le stesse quantità.
 - **Tieni premuta una voce** e trascinala per cambiarne la posizione nel pasto, oppure lasciala in un altro pasto. L'ordine viene salvato nella colonna Ordine del Diario.
-- I pulsanti **− / +** su ogni voce cambiano la quantità senza aprirla (10 g/ml alla volta, 1 per le unità). Una voce può scendere a 0 e resta nel diario (nel foglio con quantità e valori 0): per eliminarla aprila e usa **Elimina**.
+- I pulsanti **− / +** su ogni voce cambiano la quantità senza aprirla (10 g/ml alla volta, 1 per le unità, oppure il **passo** dell'alimento). Il passo si imposta nella colonna **Passo** di Alimenti o Ricette, oppure dall'app: tocca il nome di una voce e cambia il campo **Passo − / +** in fondo al foglio quantità (vuoto = predefinito). Una voce può scendere a 0 e resta nel diario (nel foglio con quantità e valori 0): per eliminarla aprila e usa **Elimina**.
 - Tocca una voce per cambiarne quantità o pasto, o per eliminarla (c'è "Annulla"). Toccando il nome dell'alimento (✎ cambia) lo sostituisci con un altro, mantenendo giorno, pasto e ora.
 - **Impostazioni → Database alimenti** aggiunge un alimento al foglio senza metterlo nel diario; dalla ricerca puoi scegliere tra "Salva e basta" e "Salva e aggiungi".
 - **▥** nella ricerca apre il lettore di codici a barre: i valori arrivano da Open Food Facts e vanno controllati con l'etichetta prima di salvare. La lettura con la fotocamera funziona solo su Chrome (Firefox non ha l'API BarcodeDetector): su Firefox si scrive il codice EAN a mano.

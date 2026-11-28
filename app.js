@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-11-28.11';
+const APP_VERSION = '2026-11-28.12';
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
 const state = {
@@ -100,9 +100,15 @@ function uid() {
   return (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 }
 function r1(n) { return Math.round((n || 0) * 10) / 10; }
+/** Arrotonda una quantità al centesimo (i passi possono essere 0,25). */
+function rq(n) { return Math.round((n || 0) * 100) / 100; }
 function fmt(n, dec = 0) {
   return (n || 0).toLocaleString('it-IT', { minimumFractionDigits: dec, maximumFractionDigits: dec });
 }
+/** Quantità senza decimali inutili: 100, 1,5, 0,25. */
+function fmtQ(n) { return (Number(n) || 0).toLocaleString('it-IT', { maximumFractionDigits: 2 }); }
+/** Numero scritto dall'utente, anche con la virgola. */
+function numIn(v) { const n = Number(String(v ?? '').trim().replace(',', '.')); return isFinite(n) ? n : 0; }
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -202,6 +208,10 @@ function queue(op) {
     // conta solo l'ultima versione del template
     state.outbox = state.outbox.filter((o, k) => k < start || o.type !== 'template');
   }
+  if (op.type === 'passo') {
+    // conta solo l'ultimo passo scelto per lo stesso alimento
+    state.outbox = state.outbox.filter((o, k) => k < start || o.type !== 'passo' || norm(o.nome) !== norm(op.nome));
+  }
   if (op.type === 'delete') {
     const i = state.outbox.findIndex((o, k) => k >= start && o.type === 'add' && o.entry.id === op.id);
     if (i >= 0) {
@@ -250,6 +260,8 @@ async function flush() {
         } else if (op.type === 'template') {
           await apiPost('setTemplate', { items: op.items });
           store.set('tplSynced', true);
+        } else if (op.type === 'passo') {
+          await apiPost('setPasso', { nome: op.nome, passo: op.passo });
         } else if (op.type === 'delete') {
           await apiPost('delete', { id: op.id });
           for (const d of Object.keys(state.days)) state.days[d] = state.days[d].filter(e => e.id !== op.id);
@@ -262,9 +274,12 @@ async function flush() {
           // Il server ha rifiutato l'operazione: la scarto per non bloccare la coda.
           state.outbox.shift();
           saveOutbox();
-          toast(op.type === 'template' && /sconosciuta/i.test(err.message)
+          const old = /sconosciuta/i.test(err.message);
+          toast(op.type === 'template' && old
             ? 'Template salvato solo sul telefono: serve la nuova versione dello script'
-            : 'Non salvato: ' + err.message);
+            : op.type === 'passo' && old
+              ? 'Passo non salvato nel foglio: serve la nuova versione dello script'
+              : 'Non salvato: ' + err.message);
         } else {
           break; // rete assente: riprovo più tardi
         }
@@ -364,6 +379,12 @@ async function loadCatalog(showToast = false) {
   try {
     const data = await apiGet('bootstrap');
     state.foods = data.foods;
+    // passi cambiati sul telefono e non ancora nel foglio
+    for (const o of state.outbox) {
+      if (o.type !== 'passo') continue;
+      const f = state.foods.find(x => norm(x.nome) === norm(o.nome));
+      if (f) f.passo = o.passo;
+    }
     state.pasti = data.pasti.length ? data.pasti : DEFAULT_PASTI;
     state.preferiti = data.preferiti;
     state.obiettivi = normGoals(data.obiettivi);
@@ -532,12 +553,12 @@ function renderDay() {
           <div class="nm"><div>${esc(e.alimento)}</div><div class="q">${e.ora ? esc(e.ora) : '&nbsp;'}</div></div>
           <div class="qctl">
             <button class="qb" data-d="-1" aria-label="Diminuisci"${Number(e.quantita) > 0 ? '' : ' disabled'}>−</button>
-            <span class="qv">${fmt(e.quantita, e.quantita % 1 ? 1 : 0)}<small>${esc(e.unita)}</small></span>
+            <span class="qv">${fmtQ(e.quantita)}<small>${esc(e.unita)}</small></span>
             <button class="qb" data-d="1" aria-label="Aumenta">+</button>
           </div>
           <span class="k">${fmt(e.kcal)}</span></div>`).join('');
     const ghost = ghosts.map(g => `<div class="entry ghost" data-gi="${tmpl.indexOf(g)}" role="button" tabindex="0">
-          <div class="nm"><div>${esc(g.alimento)}</div><div class="q">${g.quantita ? `abituale ${fmt(g.quantita, g.quantita % 1 ? 1 : 0)} ${esc(g.unita)}` : 'dal template'}</div></div>
+          <div class="nm"><div>${esc(g.alimento)}</div><div class="q">${g.quantita ? `abituale ${fmtQ(g.quantita)} ${esc(g.unita)}` : 'dal template'}</div></div>
           <div class="qctl">
             <button class="qb" data-d="-1" aria-label="Diminuisci" disabled>−</button>
             <span class="qv">0<small>${esc(g.unita)}</small></span>
@@ -647,7 +668,7 @@ function renderTemplate() {
         <div class="nm"><div>${esc(t.alimento)}</div>${food ? '' : '<div class="q">non è nel catalogo</div>'}</div>
         <div class="qctl">
           <button class="qb" data-d="-1" aria-label="Diminuisci"${q ? '' : ' disabled'}>−</button>
-          <span class="qv">${q ? fmt(q, q % 1 ? 1 : 0) : '–'}<small>${esc(u)}</small></span>
+          <span class="qv">${q ? fmtQ(q) : '–'}<small>${esc(u)}</small></span>
           <button class="qb" data-d="1" aria-label="Aumenta">+</button>
         </div>
         <button class="qb del" aria-label="Togli dal template">×</button></div>`;
@@ -659,7 +680,7 @@ function renderTemplate() {
     $$('.qb[data-d]', row).forEach(b => {
       b.onclick = () => {
         const food = byName.get(norm(t.alimento));
-        const next = r1((Number(t.quantita) || 0) + Number(b.dataset.d) * nudgeStep(food ? food.unita : t.unita));
+        const next = rq((Number(t.quantita) || 0) + Number(b.dataset.d) * stepOf(food, food ? food.unita : t.unita));
         const items = state.template.slice();
         items[i] = { ...t, quantita: next > 0 ? next : null };
         setTemplate(items);
@@ -1064,10 +1085,6 @@ function results(query) {
 }
 
 /* Quantità */
-function quickSteps(unit) {
-  if (['g', 'ml'].includes(unit)) return [-10, 10, 50];
-  return [-1, 1, 1];
-}
 
 function openQty(food, meal, presetQty = null, entry = null, replace = null, hint = null) {
   if (!food && !entry) { toast('Alimento non trovato nel catalogo'); return; }
@@ -1075,7 +1092,9 @@ function openQty(food, meal, presetQty = null, entry = null, replace = null, hin
   const name = food ? food.nome : entry.alimento;
   let qty = entry ? entry.quantita : hint !== null ? '' : (presetQty ?? (food.qta >= 50 ? 100 : food.qta));
   let pasto = entry ? entry.pasto : meal;
-  const steps = quickSteps(unit);
+  // il passo si può cambiare qui sotto (campo "Passo − / +") solo per le voci del catalogo
+  const custom = food && (!entry || entry.unita === food.unita);
+  const defStep = stepOf(null, unit);
   openSheet(`
     ${entry
       ? `<button class="title-btn" id="swap" aria-label="Cambia alimento"><span>${esc(name)}</span> ${food && food.tipo === 'ricetta' ? '<span class="badge">ricetta</span>' : ''}<span class="swap-hint">✎ cambia</span></button>`
@@ -1083,21 +1102,27 @@ function openQty(food, meal, presetQty = null, entry = null, replace = null, hin
     ${replace ? `<p class="muted small">Al posto di ${esc(replace.alimento)} · ${esc(replace.pasto)} · ${esc(prettyDate(replace.date))}</p>` : ''}
     ${entry ? `<div class="chips" id="mealChips">${state.pasti.map(p => `<button class="chip${p === pasto ? ' on' : ''}" data-p="${esc(p)}">${esc(p)}</button>`).join('')}</div>` : (replace ? '' : `<p class="muted small">${pick ? `Template · ${esc(meal)}` : `In ${esc(meal)} · ${esc(prettyDate(state.date))}`}</p>`)}
     <div class="qty-row">
-      <button class="step" data-s="${steps[0]}">−</button>
+      <button class="step" data-d="-1">−</button>
       <input id="qty" type="number" inputmode="decimal" step="any" min="0" value="${qty}">
       <span class="unit">${esc(unit)}</span>
-      <button class="step" data-s="${steps[1]}">+</button>
+      <button class="step" data-d="1">+</button>
     </div>
     <div class="chips" id="presets"></div>
     <div class="preview" id="prev"></div>
+    ${custom ? `<div class="step-row">
+      <label for="passo">Passo − / +</label>
+      <input id="passo" type="number" inputmode="decimal" step="any" min="0" placeholder="${fmtQ(defStep)}" value="${food.passo > 0 ? food.passo : ''}">
+      <span>${esc(unit)}</span>
+      <span class="muted">${food.passo > 0 ? '' : 'predefinito'}</span>
+    </div>` : ''}
     <button class="btn" id="ok">${entry ? 'Salva' : replace ? 'Sostituisci' : pick ? 'Aggiungi al template' : 'Aggiungi'}</button>
     ${entry ? '<div style="height:8px"></div><button class="btn danger" id="del">Elimina</button>' : ''}
   `, body => {
     const input = $('#qty', body);
     const presets = ['g', 'ml'].includes(unit) ? [30, 50, 80, 100, 150, 200, 250] : [0.5, 1, 2, 3, 4];
     $('#presets', body).innerHTML =
-      (hint ? `<button class="chip fav" data-v="${hint}">abituale · ${fmt(hint, hint % 1 ? 1 : 0)} ${esc(unit)}</button>` : '') +
-      presets.map(p => `<button class="chip" data-v="${p}">${fmt(p, p % 1 ? 1 : 0)} ${esc(unit)}</button>`).join('');
+      (hint ? `<button class="chip fav" data-v="${hint}">abituale · ${fmtQ(hint)} ${esc(unit)}</button>` : '') +
+      presets.map(p => `<button class="chip" data-v="${p}">${fmtQ(p)} ${esc(unit)}</button>`).join('');
     if (hint) input.placeholder = '0';
     const upd = () => {
       qty = Number(String(input.value).replace(',', '.')) || 0;
@@ -1116,14 +1141,34 @@ function openQty(food, meal, presetQty = null, entry = null, replace = null, hin
       b.addEventListener('pointerdown', ev => ev.preventDefault());
       b.addEventListener('mousedown', ev => ev.preventDefault());
     });
+    // passo: quello scritto nel campo Passo (anche prima di confermarlo), altrimenti quello dell'alimento
+    const passoIn = $('#passo', body);
+    const curStep = () => (passoIn && numIn(passoIn.value) > 0 ? numIn(passoIn.value) : food ? stepOf(food, unit) : defStep);
     $$('.step', body).forEach(b => {
-      b.onclick = () => { input.value = Math.max(0, r1((Number(input.value) || 0) + Number(b.dataset.s))); upd(); };
+      b.onclick = () => { input.value = Math.max(0, rq((Number(input.value) || 0) + Number(b.dataset.d) * curStep())); upd(); };
     });
+    const commitPasso = () => {
+      if (!passoIn) return;
+      const n = numIn(passoIn.value);
+      const v = n > 0 ? rq(n) : null;
+      passoIn.value = v ?? '';
+      $('.step-row .muted', body).textContent = v ? '' : 'predefinito';
+      if (v === (food.passo > 0 ? food.passo : null)) return;
+      setPasso(food, v);
+      toast(`Passo di ${food.nome}: ${v ? fmtQ(v) + ' ' + unit : 'predefinito (' + fmtQ(defStep) + ' ' + unit + ')'}`);
+    };
+    if (passoIn) {
+      passoIn.onchange = commitPasso;
+      passoIn.oninput = () => { $('.step-row .muted', body).textContent = numIn(passoIn.value) > 0 ? '' : 'predefinito'; };
+      passoIn.onkeydown = e => { if (e.key === 'Enter') passoIn.blur(); };
+      passoIn.addEventListener('focus', () => setTimeout(() => passoIn.select(), 0));
+    }
     $$('#presets .chip', body).forEach(b => { b.onclick = () => { input.value = b.dataset.v; upd(); }; });
     $$('#mealChips .chip', body).forEach(c => {
       c.onclick = () => { pasto = c.dataset.p; $$('#mealChips .chip', body).forEach(x => x.classList.toggle('on', x === c)); };
     });
     $('#ok', body).onclick = () => {
+      commitPasso();
       // una voce già nel diario può scendere a 0 (resta, si elimina con il pulsante Elimina)
       const empty = String(input.value).trim() === '';
       if (entry ? empty || qty < 0 : !(qty > 0)) { toast('Inserisci una quantità'); return; }
@@ -1183,14 +1228,31 @@ function swapEntry(old, food, qty) {
   flush();
 }
 
-/** Passo dei pulsanti − / + nel diario: 10 per grammi e millilitri, 1 per le unità. */
-function nudgeStep(unit) { return ['g', 'ml'].includes(unit) ? 10 : 1; }
+/**
+ * Passo dei pulsanti − / +: quello dell'alimento (colonna Passo di Alimenti o Ricette),
+ * altrimenti 10 per grammi e millilitri e 1 per le altre unità.
+ */
+function stepOf(food, unit = food ? food.unita : '') {
+  const p = food ? Number(food.passo) : 0;
+  if (p > 0 && (!unit || unit === food.unita)) return p;
+  return ['g', 'ml'].includes(unit) ? 10 : 1;
+}
+
+/** Cambia il passo di un alimento: subito nell'app, poi nel foglio (anche offline, in coda). */
+function setPasso(food, passo) {
+  const v = Number(passo) > 0 ? rq(Number(passo)) : null;
+  food.passo = v;
+  store.set('foods', state.foods);
+  queue({ type: 'passo', nome: food.nome, passo: v });
+  render();
+  flush();
+}
 
 function nudgeEntry(entry, dir) {
-  const step = nudgeStep(entry.unita);
+  const step = stepOf(byName.get(norm(entry.alimento)), entry.unita);
   const cur = Number(entry.quantita) || 0;
   // − si ferma a 0: la voce resta nel diario (si elimina solo dal dettaglio)
-  const next = Math.max(0, r1(cur + dir * step));
+  const next = Math.max(0, rq(cur + dir * step));
   if (next === cur) return;
   updateEntry(entry, next, entry.pasto);
 }
@@ -1204,7 +1266,7 @@ function nudgeGhost(g, row) {
   const food = byName.get(norm(g.alimento));
   if (!food) { toast(`${g.alimento} non è più nel catalogo`); return; }
   const btnTop = $('.qb[data-d="1"]', row).getBoundingClientRect().top;
-  const entry = addEntry(food, g.quantita || nudgeStep(food.unita), g.pasto);
+  const entry = addEntry(food, g.quantita || stepOf(food), g.pasto);
   // la riga sale tra le voci vere: scorro perché il + resti sotto il dito
   const el = $(`#meals .entry[data-id="${CSS.escape(entry.id)}"]`);
   if (!el) return;
@@ -1233,7 +1295,10 @@ function openNewFood(pre = {}, meal = null) {
       <label class="field">Lipidi (g)<input id="nf-l" type="number" inputmode="decimal" value="${pre.l ?? ''}"></label>
       <label class="field">di cui saturi (g)<input id="nf-sat" type="number" inputmode="decimal" value="${pre.sat ?? ''}"></label>
     </div>
-    <label class="field">Categoria<select id="nf-cat"><option value=""></option>${cats.map(c => `<option${pre.categoria === c ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+    <div class="grid4">
+      <label class="field">Categoria<select id="nf-cat"><option value=""></option>${cats.map(c => `<option${pre.categoria === c ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+      <label class="field">Passo − / +<input id="nf-passo" type="number" inputmode="decimal" placeholder="predefinito"></label>
+    </div>
     ${pre.source ? `<p class="muted small">${esc(pre.source)}</p>` : ''}
     <div class="row-btns">
       <button class="btn ghost" data-mode="only">Salva e basta</button>
@@ -1246,6 +1311,7 @@ function openNewFood(pre = {}, meal = null) {
         nome: v('#nf-nome').trim(), qta: Number(v('#nf-qta')) || 100, unita: v('#nf-unita'),
         kcal: Number(v('#nf-kcal')) || 0, p: Number(v('#nf-p')) || 0, c: Number(v('#nf-c')) || 0,
         l: Number(v('#nf-l')) || 0, sat: Number(v('#nf-sat')) || 0, categoria: v('#nf-cat'),
+        passo: numIn(v('#nf-passo')) > 0 ? rq(numIn(v('#nf-passo'))) : null,
       };
       if (!food.nome) { toast('Manca il nome'); return; }
       if (byName.has(norm(food.nome))) { toast('Esiste già un alimento con questo nome'); return; }
@@ -1256,6 +1322,8 @@ function openNewFood(pre = {}, meal = null) {
       try {
         const data = await apiPost('addFood', { food });
         const saved = data.food;
+        // uno script vecchio non conosce il passo: lo tengo almeno sul telefono e lo rimando
+        if (food.passo && !saved.passo) { saved.passo = food.passo; queue({ type: 'passo', nome: saved.nome, passo: food.passo }); flush(); }
         state.foods.push(saved);
         byName = indexFoods(state.foods);
         store.set('foods', state.foods);

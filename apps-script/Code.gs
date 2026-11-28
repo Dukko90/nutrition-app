@@ -17,6 +17,8 @@ const SH = {
 };
 const DIARIO_COLS = 14; // A:N (N = ordine nel pasto)
 const TPL_COL = 10;     // Impostazioni J:L = template di inizio giorno (pasto, alimento, quantità), dalla riga 4
+// Colonna "Passo" (passo dei pulsanti − / + nell'app; vuota = 10 per g/ml, 1 altrimenti)
+const PASSO_COL = { Alimenti: 11, Ricette: 10 }; // Alimenti K, Ricette J
 const TZ = 'Europe/Rome';
 
 /* ------------------------------------------------------------------ */
@@ -122,6 +124,8 @@ function handle_(req) {
         return json_({ ok: true, obiettivi: withLock_(() => setGoals_(req.obiettivi || {})) });
       case 'setTemplate':
         return json_({ ok: true, template: withLock_(() => setTemplate_(req.items || [])) });
+      case 'setPasso':
+        return json_({ ok: true, food: withLock_(() => setPasso_(req.nome, req.passo)) });
       default:
         throw new Error('Azione sconosciuta: ' + req.action);
     }
@@ -213,32 +217,38 @@ function catalog_() {
   const a = sheet_(SH.ALIMENTI);
   const aLast = a.getLastRow();
   if (aLast > 1) {
-    a.getRange(2, 1, aLast - 1, 10).getValues().forEach(r => {
+    a.getRange(2, 1, aLast - 1, Math.min(a.getMaxColumns(), PASSO_COL.Alimenti)).getValues().forEach(r => {
       const nome = String(r[0] || '').trim();
       if (!nome) return;
       foods.push({
         nome: nome, qta: num_(r[1]) || 100, unita: String(r[2] || 'g').trim(),
         kcal: num_(r[3]), p: num_(r[4]), c: num_(r[5]), l: num_(r[6]), ins: num_(r[7]), sat: num_(r[8]),
-        categoria: String(r[9] || '').trim(), tipo: 'alimento',
+        categoria: String(r[9] || '').trim(), tipo: 'alimento', passo: passo_(r[10]),
       });
     });
   }
   const rc = sheet_(SH.RICETTE);
   const rLast = rc.getLastRow();
   if (rLast > 1) {
-    rc.getRange(2, 1, rLast - 1, 9).getValues().forEach(r => {
+    rc.getRange(2, 1, rLast - 1, Math.min(rc.getMaxColumns(), PASSO_COL.Ricette)).getValues().forEach(r => {
       const nome = String(r[0] || '').trim();
       if (!nome) return;
       foods.push({
         nome: nome, qta: 1, unita: 'porz', porzioni: num_(r[1]) || 1,
         kcal: num_(r[2]), p: num_(r[3]), c: num_(r[4]), l: num_(r[5]), ins: num_(r[6]), sat: num_(r[7]),
-        categoria: 'Ricette', tipo: 'ricetta',
+        categoria: 'Ricette', tipo: 'ricetta', passo: passo_(r[9]),
       });
     });
   }
   const byName = {};
   foods.forEach(f => { byName[key_(f.nome)] = f; });
   return { foods: foods, byName: byName };
+}
+
+/** Passo letto dal foglio: un numero > 0, altrimenti null (= passo predefinito dell'app). */
+function passo_(v) {
+  const n = num_(v);
+  return n > 0 ? n : null;
 }
 
 function compute_(food, qty) {
@@ -837,8 +847,44 @@ function addFood_(f) {
   }
   ensureRows_(s, target);
   s.getRange(target, 1, 1, 10).setValues([row]);
+  const passo = passo_(f.passo);
+  if (passo) {
+    colonnaPasso_(s);
+    s.getRange(target, PASSO_COL.Alimenti).setValue(passo);
+  }
   return { nome: nome, qta: qta, unita: row[2], kcal: row[3], p: row[4], c: row[5], l: row[6],
-    ins: row[7], sat: row[8], categoria: row[9], tipo: 'alimento' };
+    ins: row[7], sat: row[8], categoria: row[9], tipo: 'alimento', passo: passo };
+}
+
+/** Crea la colonna Passo se manca (fogli senza la colonna K in Alimenti o J in Ricette). */
+function colonnaPasso_(s) {
+  const col = PASSO_COL[s.getName()];
+  if (s.getMaxColumns() < col) s.insertColumnsAfter(s.getMaxColumns(), col - s.getMaxColumns());
+  const head = s.getRange(1, col);
+  if (!String(head.getValue()).trim()) head.setValue('Passo');
+  return col;
+}
+
+/**
+ * Imposta il passo dei pulsanti − / + di un alimento o di una ricetta.
+ * passo vuoto, 0 o non valido = torna al passo predefinito (cella vuota).
+ */
+function setPasso_(nome, passo) {
+  const k = key_(nome);
+  if (!k) throw new Error('Nome mancante');
+  const v = passo_(passo);
+  for (const name of [SH.ALIMENTI, SH.RICETTE]) {
+    const s = sheet_(name);
+    const last = s.getLastRow();
+    if (last < 2) continue;
+    const col = s.getRange(2, 1, last - 1, 1).getValues();
+    for (let i = 0; i < col.length; i++) {
+      if (key_(col[i][0]) !== k) continue;
+      s.getRange(i + 2, colonnaPasso_(s)).setValue(v === null ? '' : v);
+      return { nome: String(col[i][0]).trim(), passo: v };
+    }
+  }
+  throw new Error('"' + nome + '" non è negli Alimenti né nelle Ricette');
 }
 
 function setGoals_(g) {
