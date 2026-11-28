@@ -15,7 +15,7 @@ index.html, app.js, sw.js                    apps-script/Code.gs          Nutrit
 
 | Scheda del foglio | Contenuto |
 |---|---|
-| Dashboard | Riepilogo del giorno (C2 = data), ripartizione per pasto, ultimi 14 giorni con grafico; colonna **Stima** (≈ sui giorni stimati) e, sotto la media, la **media senza giorni stimati** |
+| Dashboard | Riepilogo del giorno (C2 = data del diario: fino alle 5 del mattino è ancora ieri), ripartizione per pasto, ultimi 14 giorni con grafico; colonna **Stima** (≈ sui giorni stimati) e, sotto la media, la **media senza giorni stimati** |
 | Diario | Una riga per alimento mangiato: data, ora, pasto, alimento, quantità, macro (valori fissati al momento dell'inserimento), ID, ordine nel pasto |
 | Alimenti | Database degli alimenti: valori riferiti a "Q.tà rif." nell'unità indicata. Colonna K **Passo** (facoltativa): di quanto cambiano i pulsanti − / + dell'app per quell'alimento |
 | Ricette | Una riga per ricetta: porzioni e valori **per porzione**, calcolati dalle formule. Colonna J **Passo** (facoltativa), in porzioni |
@@ -35,7 +35,7 @@ Per aggiungere una ricetta: dall'app (**Ricettario → + Ricetta**), oppure a ma
 3. Nelle **Impostazioni progetto** (icona ingranaggio) imposta il fuso orario *Europe/Rome* (oppure spunta "Mostra file manifest appsscript.json" e incolla [`apps-script/appsscript.json`](apps-script/appsscript.json)).
 4. Torna all'editor, scegli la funzione **`setup`** in alto e premi **Esegui**. Autorizza l'accesso al foglio. Nel log compare `TOKEN: ...`: copialo.
 5. (Facoltativo) Esegui **`test`**: il log deve mostrare il numero di alimenti e ricette.
-6. Scegli la funzione **`installaTrigger`** e premi **Esegui** (va fatto una volta sola): installa il trigger che ogni notte condensa i mesi chiusi (vedi *Storico*).
+6. Scegli la funzione **`installaTrigger`** e premi **Esegui** (va fatto una volta sola): installa il trigger che ogni mattina condensa i mesi chiusi (vedi *Storico*).
 7. **Esegui il deployment → Nuovo deployment** → tipo **Applicazione web**:
    - Esegui come: **Me**
    - Chi ha accesso: **Chiunque**
@@ -55,6 +55,7 @@ Repo → **Settings → Pages** → *Source*: **Deploy from a branch**, branch `
 
 ## Uso
 
+- **Il giorno del diario cambia alle 5 del mattino**, non a mezzanotte: ciò che segni tra mezzanotte e le 5 finisce nel giorno prima (con l'ora vera). Vale per l'app, per lo script (storico e condensazione) e per la Dashboard (C2). Le voci già registrate prima di questa regola restano dove sono.
 - **+** apre la ricerca: scegli il pasto, cerca (accenti e maiuscole non contano), tocca un risultato, imposta la quantità.
 - Gli **abituali** del pasto (da Impostazioni nel foglio) compaiono come scorciatoie, insieme agli alimenti recenti.
 - Ogni giorno il diario parte con le voci del **template di inizio giorno**, a quantità 0 e su sfondo rigato. Il primo **+** registra la quantità abituale (o un passo, se il template non ne ha una), poi **− / +** vanno a passi come sulle altre voci; toccando il nome scegli la quantità ("abituale" ripropone quella del template). Nel foglio finisce soltanto ciò che registri.
@@ -84,7 +85,7 @@ Per cene, cenoni e feste in cui non riesci a segnare tutto:
 
 - Lo **Storico** mostra il grafico degli ultimi 7/14/30 giorni, poi i **giorni** non ancora condensati e sotto i **mesi** condensati (media al giorno sui giorni registrati).
 - Dal **15 di ogni mese** il mese precedente viene condensato: i suoi totali diventano una riga della scheda **Mesi** e le sue righe si spostano dal **Diario** all'**Archivio**. Prima del 15 vedi quindi i giorni del mese scorso e di quello corrente, dopo il 15 solo quelli del mese corrente.
-- Lo fa il trigger notturno (`installaTrigger`, una volta sola): gira ogni notte tra le 3 e le 4 e lavora solo quando c'è un mese da chiudere, quindi se un 15 salta recupera la notte dopo. Se il trigger manca, la condensazione parte comunque alla prima apertura dello Storico dopo il 15.
+- Lo fa il trigger del mattino (`installaTrigger`, una volta sola): gira ogni giorno tra le 5 e le 6, appena cambiato il giorno del diario, e lavora solo quando c'è un mese da chiudere, quindi se un 15 salta recupera il giorno dopo. (Un trigger installato prima, alle 3, funziona lo stesso: condensa solo un giorno più tardi.) Se il trigger manca, la condensazione parte comunque alla prima apertura dello Storico dopo il 15.
 - Perché: lo script legge tutto il Diario a ogni richiesta, quindi tenerlo corto (al massimo un mese e mezzo) mantiene l'app veloce. L'Archivio si legge solo in casi rari (un giorno vecchio aperto dall'app, una voce archiviata modificata, il grafico a 30 giorni subito dopo il 15) e solo per la parte che serve.
 - I giorni archiviati restano consultabili e modificabili dall'app; se modifichi o elimini una voce archiviata, o cambi a mano il segno "stimato" di un suo giorno, la riga del mese in **Mesi** si ricalcola.
 - Dall'editor: **`anteprimaCondensazione`** mostra nel log cosa verrebbe condensato senza toccare il foglio; **`condensaMesi`** la esegue subito.

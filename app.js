@@ -57,7 +57,8 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-11-28.24';
+const APP_VERSION = '2026-11-28.25';
+const DAY_START_H = 5; // il giorno del diario cambia alle 5 del mattino (vedi todayStr)
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
 const state = {
@@ -91,7 +92,13 @@ function indexFoods(foods) {
 /* ------------------------------------------------------------------ */
 
 function pad(n) { return String(n).padStart(2, '0'); }
-function todayStr() { return dateStr(new Date()); }
+/* Il giorno del diario cambia alle 5 del mattino, non a mezzanotte: prima delle 5 vale ancora il giorno prima.
+   Stessa regola nello script (oggi_) e nella Dashboard del foglio (C2). Ora di inizio: DAY_START_H, in alto. */
+function todayStr() {
+  const d = new Date();
+  if (d.getHours() < DAY_START_H) d.setDate(d.getDate() - 1);
+  return dateStr(d);
+}
 function dateStr(d) { return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
 function parseDate(s) { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); }
 function addDays(s, n) { const d = parseDate(s); d.setDate(d.getDate() + n); return dateStr(d); }
@@ -206,7 +213,8 @@ function toggleStimato(date) {
 
 function defaultMeal() {
   const h = new Date().getHours();
-  const want = h < 11 ? 'Colazione' : h < 15 ? 'Pasto 1' : h < 19 ? 'Varie' : 'Pasto 2';
+  // tra mezzanotte e le 5 si è ancora nella sera del giorno prima
+  const want = h < DAY_START_H ? 'Pasto 2' : h < 11 ? 'Colazione' : h < 15 ? 'Pasto 1' : h < 19 ? 'Varie' : 'Pasto 2';
   return state.pasti.includes(want) ? want : state.pasti[0];
 }
 

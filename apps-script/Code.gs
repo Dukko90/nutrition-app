@@ -21,6 +21,8 @@ const TPL_COL = 10;     // Impostazioni J:L = template di inizio giorno (pasto, 
 // Colonna "Passo" (passo dei pulsanti − / + nell'app; vuota = 10 per g/ml, 100 per kcal, 1 altrimenti)
 const PASSO_COL = { Alimenti: 11, Ricette: 10 }; // Alimenti K, Ricette J
 const TZ = 'Europe/Rome';
+// Il giorno del diario cambia alle 5 del mattino: prima delle 5 vale ancora il giorno prima (come nell'app e nella Dashboard)
+const INIZIO_GIORNO_H = 5;
 // Giorni stimati: un giorno è "stimato" se contiene una voce di categoria Stime (quantità > 0),
 // oppure se è segnato a mano in Impostazioni N:O (Data, Stimato sì/no), che vince sull'automatico.
 const STIME_CAT = 'stime';
@@ -56,15 +58,16 @@ function test() {
 }
 
 /**
- * Da eseguire UNA volta dall'editor: installa il trigger che ogni notte
- * (tra le 3 e le 4) condensa i mesi chiusi. Rieseguirla non crea doppioni.
+ * Da eseguire UNA volta dall'editor: installa il trigger che ogni mattina
+ * (tra le 5 e le 6, appena cambiato il giorno del diario) condensa i mesi chiusi.
+ * Rieseguirla non crea doppioni.
  */
 function installaTrigger() {
   ScriptApp.getProjectTriggers()
     .filter(t => t.getHandlerFunction() === 'condensaMesi')
     .forEach(t => ScriptApp.deleteTrigger(t));
-  ScriptApp.newTrigger('condensaMesi').timeBased().everyDays(1).atHour(3).inTimezone(TZ).create();
-  Logger.log('Trigger installato: condensaMesi ogni notte alle 3.');
+  ScriptApp.newTrigger('condensaMesi').timeBased().everyDays(1).atHour(INIZIO_GIORNO_H).inTimezone(TZ).create();
+  Logger.log('Trigger installato: condensaMesi ogni mattina alle ' + INIZIO_GIORNO_H + '.');
 }
 
 /** Lanciata dal trigger notturno (o a mano): condensa i mesi chiusi, se ce ne sono. */
@@ -229,6 +232,13 @@ function nome_(v) {
 
 function fmtDate_(d) {
   return Utilities.formatDate(d, TZ, 'yyyy-MM-dd');
+}
+
+/** Giorno del diario in corso (yyyy-MM-dd): prima delle 5 del mattino è ancora il giorno prima. */
+function oggi_(now) {
+  now = now || new Date();
+  const h = Number(Utilities.formatDate(now, TZ, 'HH'));
+  return fmtDate_(h < INIZIO_GIORNO_H ? new Date(now.getTime() - 24 * 3600 * 1000) : now);
 }
 
 function parseDate_(s) {
@@ -488,7 +498,7 @@ function history_(days, end) {
   days = Math.max(1, Math.min(days, 366));
   const now = new Date();
   const diario = condensaSeServe_(now);
-  const endDate = end ? parseDate_(end) : parseDate_(fmtDate_(now));
+  const endDate = parseDate_(end || oggi_(now));
   const endStr = fmtDate_(endDate);
   const mesi = mesiRows_().byKey;
   const rows = diario.rows.filter(r => r[3]);
@@ -707,7 +717,7 @@ const ARCHIVIO_BLOCCO = 400; // righe lette per volta dalla coda dell'Archivio
 
 /** yyyy-MM del primo mese che resta in giorni: prima del 15 il mese scorso, dal 15 quello corrente. */
 function primoMeseAperto_(now) {
-  const t = fmtDate_(now);
+  const t = oggi_(now);
   let y = Number(t.slice(0, 4));
   let m = Number(t.slice(5, 7));
   if (Number(t.slice(8, 10)) < GIORNO_CONDENSA) {
