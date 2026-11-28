@@ -124,6 +124,8 @@ function handle_(req) {
         return json_({ ok: true, obiettivi: withLock_(() => setGoals_(req.obiettivi || {})) });
       case 'setTemplate':
         return json_({ ok: true, template: withLock_(() => setTemplate_(req.items || [])) });
+      case 'updateFood':
+        return json_(Object.assign({ ok: true }, withLock_(() => updateFood_(req.nome, req.food || {}))));
       case 'setPasso':
         return json_({ ok: true, food: withLock_(() => setPasso_(req.nome, req.passo)) });
       default:
@@ -479,7 +481,9 @@ function update_(req) {
   }
   if (req.pasto) r[2] = req.pasto;
   if (req.quantita !== undefined) {
-    const food = catalog_().byName[key_(r[3])];
+    let food = catalog_().byName[key_(r[3])];
+    // se nel frattempo l'alimento ha cambiato unità, la voce si ricalcola in proporzione
+    if (food && r[5] && String(r[5]).trim() !== food.unita) food = null;
     const newQ = num_(req.quantita);
     let m;
     if (food) {
@@ -854,6 +858,64 @@ function addFood_(f) {
   }
   return { nome: nome, qta: qta, unita: row[2], kcal: row[3], p: row[4], c: row[5], l: row[6],
     ins: row[7], sat: row[8], categoria: row[9], tipo: 'alimento', passo: passo };
+}
+
+/**
+ * Modifica un alimento della scheda Alimenti (le ricette si modificano nel foglio).
+ * f: { nome, qta, unita, kcal, p, c, l, sat, ins, categoria, passo }; i campi assenti restano come sono.
+ * Se cambia il nome, aggiorna anche Ingredienti, preferiti, template, Diario e Archivio.
+ * Le voci già nel Diario tengono i valori salvati.
+ */
+function updateFood_(nome, f) {
+  const k = key_(nome);
+  if (!k) throw new Error('Nome mancante');
+  const cat = catalog_();
+  const cur = cat.byName[k];
+  if (!cur) throw new Error('"' + nome + '" non è negli Alimenti');
+  if (cur.tipo === 'ricetta') throw new Error('Le ricette si modificano nel foglio (Ricette e Ingredienti)');
+  const nuovo = f.nome === undefined ? cur.nome : String(f.nome).trim();
+  if (!nuovo) throw new Error('Nome mancante');
+  if (key_(nuovo) !== k && cat.byName[key_(nuovo)]) throw new Error('Esiste già un alimento chiamato "' + nuovo + '"');
+
+  const s = sheet_(SH.ALIMENTI);
+  const colA = s.getRange(2, 1, s.getLastRow() - 1, 1).getValues();
+  let rowNum = 0;
+  for (let i = 0; i < colA.length; i++) if (key_(colA[i][0]) === k) { rowNum = i + 2; break; }
+  if (!rowNum) throw new Error('"' + nome + '" non è negli Alimenti');
+  const old = s.getRange(rowNum, 1, 1, 10).getValues()[0];
+  const has = key => f[key] !== undefined && f[key] !== null && f[key] !== '';
+  const val = (key, i) => (has(key) ? num_(f[key]) : num_(old[i]));
+  const l = val('l', 6);
+  const sat = val('sat', 8);
+  s.getRange(rowNum, 1, 1, 7).setValues([[nuovo, val('qta', 1) || 100, has('unita') ? String(f.unita).trim() : String(old[2] || 'g'),
+    val('kcal', 3), val('p', 4), val('c', 5), l]]);
+  // Insaturi: se la cella ha una formula (=G-I) la lascio, si aggiorna da sola
+  const ins = s.getRange(rowNum, 8);
+  if (!ins.getFormula()) ins.setValue(has('ins') ? num_(f.ins) : round2_(Math.max(l - sat, 0)));
+  s.getRange(rowNum, 9, 1, 2).setValues([[sat, f.categoria === undefined ? old[9] : String(f.categoria || '')]]);
+  if (f.passo !== undefined) {
+    const v = passo_(f.passo);
+    if (v || s.getMaxColumns() >= PASSO_COL.Alimenti) s.getRange(rowNum, colonnaPasso_(s)).setValue(v === null ? '' : v);
+  }
+  const rinominate = nuovo !== cur.nome ? rinomina_(cur.nome, nuovo) : 0;
+  SpreadsheetApp.flush();
+  return { food: catalog_().byName[key_(nuovo)], vecchioNome: cur.nome, rinominate: rinominate };
+}
+
+/** Sostituisce il nome di un alimento ovunque sia citato per nome. Restituisce quante celle ha cambiato. */
+function rinomina_(vecchio, nuovo) {
+  const dove = [
+    [SH.DIARIO, 4, 2], [SH.ARCHIVIO, 4, 2], ['Ingredienti', 2, 2],
+    [SH.IMPOSTAZIONI, 7, 4], [SH.IMPOSTAZIONI, TPL_COL + 1, 4], // preferiti (G) e template (K)
+  ];
+  let n = 0;
+  dove.forEach(([name, col, from]) => {
+    const s = ss_().getSheetByName(name);
+    if (!s || s.getLastRow() < from || s.getMaxColumns() < col) return;
+    n += s.getRange(from, col, s.getLastRow() - from + 1, 1)
+      .createTextFinder(vecchio).matchEntireCell(true).replaceAllWith(nuovo);
+  });
+  return n;
 }
 
 /** Crea la colonna Passo se manca (fogli senza la colonna K in Alimenti o J in Ricette). */

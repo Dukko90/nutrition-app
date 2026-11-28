@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-11-28.12';
+const APP_VERSION = '2026-11-28.13';
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
 const state = {
@@ -1114,6 +1114,7 @@ function openQty(food, meal, presetQty = null, entry = null, replace = null, hin
       <input id="passo" type="number" inputmode="decimal" step="any" min="0" placeholder="${fmtQ(defStep)}" value="${food.passo > 0 ? food.passo : ''}">
       <span>${esc(unit)}</span>
       <span class="muted">${food.passo > 0 ? '' : 'predefinito'}</span>
+      ${food.tipo === 'ricetta' ? '' : '<button class="edit-food" id="editFood">✎ Modifica alimento</button>'}
     </div>` : ''}
     <button class="btn" id="ok">${entry ? 'Salva' : replace ? 'Sostituisci' : pick ? 'Aggiungi al template' : 'Aggiungi'}</button>
     ${entry ? '<div style="height:8px"></div><button class="btn danger" id="del">Elimina</button>' : ''}
@@ -1180,6 +1181,17 @@ function openQty(food, meal, presetQty = null, entry = null, replace = null, hin
     };
     if (entry) $('#del', body).onclick = () => { closeSheet(); deleteEntry(entry); };
     if (entry) $('#swap', body).onclick = () => openSwap(entry);
+    const ed = $('#editFood', body);
+    if (ed) {
+      ed.onclick = () => {
+        commitPasso();
+        // dopo il salvataggio torno qui, con l'alimento aggiornato
+        openNewFood({ ...food }, null, {
+          edit: food,
+          back: saved => openQty(saved, meal, qty || presetQty, entry ? (entriesFor(entry.date).find(e => e.id === entry.id) || entry) : null, replace, hint),
+        });
+      };
+    }
     input.onkeydown = e => { if (e.key === 'Enter') $('#ok', body).click(); };
     upd();
     // niente tastiera all'apertura: si apre solo toccando il campo, che seleziona il valore da sostituire
@@ -1279,14 +1291,22 @@ function openEdit(entry) {
 }
 
 /* Nuovo alimento */
-function openNewFood(pre = {}, meal = null) {
+/**
+ * Nuovo alimento, oppure modifica di uno esistente (opts.edit = l'alimento, opts.back = cosa aprire dopo).
+ */
+function openNewFood(pre = {}, meal = null, opts = {}) {
+  const edit = opts.edit || null;
   const cats = [...new Set(state.foods.filter(f => f.tipo === 'alimento').map(f => f.categoria).filter(Boolean))].sort();
+  if (pre.categoria && !cats.includes(pre.categoria)) cats.push(pre.categoria);
+  const units = ['g', 'ml', 'un', 'porz', 'ft'];
+  if (pre.unita && !units.includes(pre.unita)) units.push(pre.unita);
   openSheet(`
-    <h2>Nuovo alimento</h2>
+    <h2>${edit ? 'Modifica alimento' : 'Nuovo alimento'}</h2>
+    ${edit ? '<p class="muted small">Valori per la quantità di riferimento. Le voci già nel diario tengono i valori di prima finché non ne cambi la quantità.</p>' : ''}
     <label class="field">Nome<input id="nf-nome" value="${esc(pre.nome || '')}" autocomplete="off"></label>
     <div class="grid3">
       <label class="field">Quantità rif.<input id="nf-qta" type="number" inputmode="decimal" value="${pre.qta || 100}"></label>
-      <label class="field">Unità<select id="nf-unita">${['g', 'ml', 'un', 'porz', 'ft'].map(u => `<option${(pre.unita || 'g') === u ? ' selected' : ''}>${u}</option>`).join('')}</select></label>
+      <label class="field">Unità<select id="nf-unita">${units.map(u => `<option${(pre.unita || 'g') === u ? ' selected' : ''}>${u}</option>`).join('')}</select></label>
       <label class="field">Kcal<input id="nf-kcal" type="number" inputmode="decimal" value="${pre.kcal ?? ''}"></label>
     </div>
     <div class="grid4">
@@ -1297,12 +1317,12 @@ function openNewFood(pre = {}, meal = null) {
     </div>
     <div class="grid4">
       <label class="field">Categoria<select id="nf-cat"><option value=""></option>${cats.map(c => `<option${pre.categoria === c ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
-      <label class="field">Passo − / +<input id="nf-passo" type="number" inputmode="decimal" placeholder="predefinito"></label>
+      <label class="field">Passo − / +<input id="nf-passo" type="number" inputmode="decimal" placeholder="predefinito" value="${pre.passo > 0 ? pre.passo : ''}"></label>
     </div>
     ${pre.source ? `<p class="muted small">${esc(pre.source)}</p>` : ''}
     <div class="row-btns">
-      <button class="btn ghost" data-mode="only">Salva e basta</button>
-      ${meal ? `<button class="btn" data-mode="log">Salva e aggiungi a ${esc(meal)}</button>` : ''}
+      ${edit ? '<button class="btn" data-mode="edit">Salva modifiche</button>' : `<button class="btn ghost" data-mode="only">Salva e basta</button>
+      ${meal ? `<button class="btn" data-mode="log">Salva e aggiungi a ${esc(meal)}</button>` : ''}`}
     </div>
   `, body => {
     const save = async btn => {
@@ -1314,12 +1334,26 @@ function openNewFood(pre = {}, meal = null) {
         passo: numIn(v('#nf-passo')) > 0 ? rq(numIn(v('#nf-passo'))) : null,
       };
       if (!food.nome) { toast('Manca il nome'); return; }
-      if (byName.has(norm(food.nome))) { toast('Esiste già un alimento con questo nome'); return; }
+      const dup = byName.get(norm(food.nome));
+      if (dup && !(edit && norm(dup.nome) === norm(edit.nome))) { toast('Esiste già un alimento con questo nome'); return; }
       if (!configured()) { toast('Collega prima il foglio nelle Impostazioni'); return; }
       const label = btn.textContent;
       $$('[data-mode]', body).forEach(x => { x.disabled = true; });
       btn.textContent = 'Salvataggio…';
       try {
+        if (edit) {
+          const data = await apiPost('updateFood', { nome: edit.nome, food });
+          const saved = data.food;
+          if (data.vecchioNome && data.vecchioNome !== saved.nome) renameFoodLocal(data.vecchioNome, saved.nome);
+          const i = state.foods.findIndex(f => norm(f.nome) === norm(data.vecchioNome || edit.nome));
+          if (i >= 0) state.foods[i] = saved; else state.foods.push(saved);
+          byName = indexFoods(state.foods);
+          store.set('foods', state.foods);
+          toast(`${saved.nome} aggiornato` + (data.rinominate ? ` (nome cambiato anche in ${data.rinominate} righe del foglio)` : ''));
+          render();
+          if (opts.back) opts.back(saved); else closeSheet();
+          return;
+        }
         const data = await apiPost('addFood', { food });
         const saved = data.food;
         // uno script vecchio non conosce il passo: lo tengo almeno sul telefono e lo rimando
@@ -1331,13 +1365,32 @@ function openNewFood(pre = {}, meal = null) {
         if (btn.dataset.mode === 'log') openQty(saved, meal);
         else closeSheet();
       } catch (err) {
-        toast(err.message);
+        toast(edit && /sconosciuta/i.test(err.message) ? 'Per modificare gli alimenti serve la nuova versione dello script' : err.message);
         $$('[data-mode]', body).forEach(x => { x.disabled = false; });
         btn.textContent = label;
       }
     };
     $$('[data-mode]', body).forEach(btn => { btn.onclick = () => save(btn); });
   });
+}
+
+/** Dopo una rinomina: aggiorna il nome in tutto ciò che il telefono tiene in memoria. */
+function renameFoodLocal(old, nuovo) {
+  const same = n => norm(n) === norm(old);
+  for (const d of Object.keys(state.days)) for (const e of state.days[d]) if (same(e.alimento)) e.alimento = nuovo;
+  for (const o of state.outbox) {
+    if (o.type === 'add' && same(o.entry.alimento)) o.entry.alimento = nuovo;
+    if (o.type === 'passo' && same(o.nome)) o.nome = nuovo;
+    if (o.type === 'template') o.items.forEach(t => { if (same(t.alimento)) t.alimento = nuovo; });
+  }
+  state.template.forEach(t => { if (same(t.alimento)) t.alimento = nuovo; });
+  state.preferiti.forEach(p => { if (same(p.alimento)) p.alimento = nuovo; });
+  state.recent = state.recent.map(n => (same(n) ? nuovo : n));
+  store.set('days', state.days);
+  store.set('template', state.template);
+  store.set('preferiti', state.preferiti);
+  store.set('recent', state.recent);
+  saveOutbox();
 }
 
 /* Scanner codici a barre + Open Food Facts */

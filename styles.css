@@ -233,7 +233,11 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 }
 .qty-row .unit { font-size: 16px; color: var(--muted); min-width: 40px; }
 .step { width: 48px; height: 48px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); font-size: 22px; }
-.step-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); margin: -4px 0 14px; }
+.step-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); margin: -4px 0 14px; }
+.step-row .edit-food {
+  margin-left: auto; border: 0; background: var(--accent-soft); color: var(--accent); border-radius: 999px;
+  padding: 4px 10px; font-size: 13px; font-weight: 600;
+}
 .step-row input {
   width: 76px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg);
   color: var(--text); font-size: 16px; text-align: center;
