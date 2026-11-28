@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-11-28.13';
+const APP_VERSION = '2026-11-28.14';
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
 const state = {
@@ -657,10 +657,10 @@ function renderTemplate() {
   const box = $('#tplList');
   if (!box) return;
   const items = state.template.map((t, i) => ({ t, i }));
-  box.innerHTML = tplMeals(state.template).map(p => {
+  // un gruppo per pasto (anche vuoto, così ci si può trascinare dentro una voce)
+  box.innerHTML = !state.template.length ? '' : tplMeals(state.template).map(p => {
     const rows = items.filter(x => x.t.pasto === p);
-    if (!rows.length) return '';
-    return `<div class="tpl-meal">${esc(p)}</div>` + rows.map(({ t, i }) => {
+    return `<div class="tpl-group" data-meal="${esc(p)}"><div class="tpl-meal">${esc(p)}</div>` + (rows.length ? '' : '<div class="tpl-empty">Vuoto</div>') + rows.map(({ t, i }) => {
       const food = byName.get(norm(t.alimento));
       const u = food ? food.unita : (t.unita || '');
       const q = Number(t.quantita) || 0;
@@ -672,7 +672,7 @@ function renderTemplate() {
           <button class="qb" data-d="1" aria-label="Aumenta">+</button>
         </div>
         <button class="qb del" aria-label="Togli dal template">×</button></div>`;
-    }).join('');
+    }).join('') + '</div>';
   }).join('') || '<p class="muted small">Template vuoto: ogni giorno il diario parte vuoto.</p>';
   $$('.entry.tpl', box).forEach(row => {
     const i = Number(row.dataset.i);
@@ -694,6 +694,102 @@ function renderTemplate() {
   });
   const d = state.date;
   $('#tplFromDay').textContent = 'Copia da ' + prettyDate(d).toLowerCase();
+}
+
+/* Trascinamento delle voci del template (pressione lunga, poi trascina; anche tra pasti) */
+const tdrag = { timer: null, active: false };
+
+function setupTplDrag() {
+  const box = $('#tplList');
+  box.addEventListener('pointerdown', e => {
+    const row = e.target.closest('.entry.tpl');
+    if (!row || e.button > 0 || tdrag.active || e.target.closest('button')) return;
+    tdrag.start = { x: e.clientX, y: e.clientY };
+    clearTimeout(tdrag.timer);
+    tdrag.timer = setTimeout(() => startTplDrag(row, e.clientY), LONG_PRESS_MS);
+  });
+  window.addEventListener('pointermove', e => {
+    if (tdrag.active) { tdrag.lastY = e.clientY; moveTplDrag(e.clientY); return; }
+    if (tdrag.timer && tdrag.start && Math.hypot(e.clientX - tdrag.start.x, e.clientY - tdrag.start.y) > 8) {
+      clearTimeout(tdrag.timer); tdrag.timer = null;
+    }
+  });
+  const end = () => {
+    clearTimeout(tdrag.timer); tdrag.timer = null;
+    if (tdrag.active) endTplDrag();
+  };
+  window.addEventListener('pointerup', end);
+  window.addEventListener('pointercancel', end);
+  document.addEventListener('touchmove', e => { if (tdrag.active) e.preventDefault(); }, { passive: false });
+  box.addEventListener('contextmenu', e => { if (tdrag.active || tdrag.timer) e.preventDefault(); });
+}
+
+function startTplDrag(row, y) {
+  tdrag.timer = null;
+  tdrag.active = true;
+  tdrag.row = row;
+  tdrag.fromMeal = row.closest('.tpl-group').dataset.meal;
+  const r = row.getBoundingClientRect();
+  tdrag.offset = y - r.top;
+  const ph = document.createElement('div');
+  ph.className = 'entry placeholder';
+  ph.style.height = r.height + 'px';
+  row.parentNode.insertBefore(ph, row);
+  tdrag.ph = ph;
+  Object.assign(row.style, { position: 'fixed', left: r.left + 'px', width: r.width + 'px', top: r.top + 'px', margin: 0 });
+  row.classList.add('dragging');
+  document.body.classList.add('drag-on');
+  if (navigator.vibrate) navigator.vibrate(25);
+  tdrag.lastY = y;
+  tplAutoScroll();
+}
+
+function moveTplDrag(y) {
+  tdrag.row.style.top = (y - tdrag.offset) + 'px';
+  const groups = $$('#tplList .tpl-group');
+  let g = groups.find(c => { const r = c.getBoundingClientRect(); return y >= r.top && y <= r.bottom; });
+  if (!g) {
+    g = groups.reduce((best, c) => {
+      const r = c.getBoundingClientRect();
+      const d = Math.min(Math.abs(y - r.top), Math.abs(y - r.bottom));
+      return !best || d < best.d ? { c, d } : best;
+    }, null).c;
+  }
+  const rows = $$('.entry.tpl:not(.dragging)', g);
+  const ref = rows.find(r => { const b = r.getBoundingClientRect(); return y < b.top + b.height / 2; }) || null;
+  if (tdrag.ph.parentNode !== g || tdrag.ph.nextSibling !== ref) g.insertBefore(tdrag.ph, ref);
+  $$('#tplList .tpl-empty').forEach(m => { m.hidden = m.parentNode === g; });
+}
+
+function tplAutoScroll() {
+  if (!tdrag.active) return;
+  const main = $('main'), mr = main.getBoundingClientRect(), y = tdrag.lastY;
+  const edge = 70;
+  let v = 0;
+  if (y < mr.top + edge) v = -Math.ceil((mr.top + edge - y) / 6);
+  else if (y > mr.bottom - edge) v = Math.ceil((y - (mr.bottom - edge)) / 6);
+  if (v) { main.scrollTop += v; moveTplDrag(y); }
+  requestAnimationFrame(tplAutoScroll);
+}
+
+function endTplDrag() {
+  tdrag.active = false;
+  document.body.classList.remove('drag-on');
+  const moved = Number(tdrag.row.dataset.i);
+  const toMeal = tdrag.ph.closest('.tpl-group').dataset.meal;
+  // nuovo ordine: i gruppi dall'alto in basso, ogni voce prende il pasto del suo gruppo
+  const items = [];
+  for (const g of $$('#tplList .tpl-group')) {
+    for (const el of $$('.entry.tpl, .entry.placeholder', g)) {
+      if (el === tdrag.ph) items.push({ ...state.template[moved], pasto: g.dataset.meal });
+      else if (!el.classList.contains('dragging')) items.push(state.template[Number(el.dataset.i)]);
+    }
+  }
+  const key = list => list.map(t => t.pasto + '|' + t.alimento).join('\n');
+  const same = key(items) === key(state.template);
+  if (same) { renderTemplate(); return; }
+  setTemplate(items);
+  if (toMeal !== tdrag.fromMeal) toast(`Spostato in ${toMeal}`);
 }
 
 /** Aggiunge un alimento al template, in fondo alle voci del suo pasto. */
@@ -1472,6 +1568,7 @@ function setDate(d) {
 function bind() {
   setupDrag();
   setupSheetDrag();
+  setupTplDrag();
   $('#prevDay').onclick = () => setDate(addDays(state.date, -1));
   $('#nextDay').onclick = () => setDate(addDays(state.date, 1));
   $('#dateLabel').onclick = () => setDate(todayStr());
