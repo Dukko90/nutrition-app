@@ -401,6 +401,8 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 .entry .qb.del { color: var(--muted); margin-left: 6px; }
 
 /* Righe alterne, per distinguere meglio una voce dall'altra */
+/* le righe del Ricettario sono pulsanti: senza questo le dispari avrebbero il grigio del pulsante */
+.list button.li { background-color: transparent; }
 .meal .entry:nth-child(even of .entry),
 .tpl-list .entry:nth-child(even of .entry),
 .results .res:nth-child(even of .res),
