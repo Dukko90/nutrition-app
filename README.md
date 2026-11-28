@@ -15,14 +15,14 @@ index.html, app.js, sw.js                    apps-script/Code.gs          Nutrit
 
 | Scheda del foglio | Contenuto |
 |---|---|
-| Dashboard | Riepilogo del giorno (C2 = data), ripartizione per pasto, ultimi 14 giorni con grafico |
+| Dashboard | Riepilogo del giorno (C2 = data), ripartizione per pasto, ultimi 14 giorni con grafico; colonna **Stima** (≈ sui giorni stimati) e, sotto la media, la **media senza giorni stimati** |
 | Diario | Una riga per alimento mangiato: data, ora, pasto, alimento, quantità, macro (valori fissati al momento dell'inserimento), ID, ordine nel pasto |
 | Alimenti | Database degli alimenti: valori riferiti a "Q.tà rif." nell'unità indicata. Colonna K **Passo** (facoltativa): di quanto cambiano i pulsanti − / + dell'app per quell'alimento |
 | Ricette | Una riga per ricetta: porzioni e valori **per porzione**, calcolati dalle formule. Colonna J **Passo** (facoltativa), in porzioni |
 | Ingredienti | Righe ricetta → ingrediente → quantità (della ricetta intera). Gli ingredienti non presenti in Alimenti sono evidenziati in rosso |
-| Mesi | Una riga per ogni mese condensato: giorni registrati, media al giorno e totali di kcal e macro (si crea da sola alla prima condensazione) |
+| Mesi | Una riga per ogni mese condensato: giorni registrati, giorni stimati, media al giorno, media al giorno senza i giorni stimati e totali di kcal e macro (si crea da sola alla prima condensazione) |
 | Archivio | Le righe del Diario dei mesi condensati, con le stesse colonne (si crea da sola) |
-| Impostazioni | Obiettivi giornalieri come minimo e/o massimo (celle gialle: solo minimo = quota da superare, solo massimo = tetto, entrambi = intervallo), elenco pasti, alimenti abituali per pasto, template di inizio giorno (colonne J:L: pasto, alimento, quantità abituale) |
+| Impostazioni | Obiettivi giornalieri come minimo e/o massimo (celle gialle: solo minimo = quota da superare, solo massimo = tetto, entrambi = intervallo), elenco pasti, alimenti abituali per pasto, template di inizio giorno (colonne J:L: pasto, alimento, quantità abituale), giorni stimati segnati a mano (colonne N:O: data, sì/no) |
 
 Per aggiungere una ricetta: scrivi gli ingredienti in **Ingredienti** (con il nome della ricetta nella colonna A) e una riga con nome e porzioni in **Ricette**. I valori si calcolano da soli e l'app la vede al prossimo "Aggiorna catalogo".
 
@@ -70,13 +70,23 @@ Repo → **Settings → Pages** → *Source*: **Deploy from a branch**, branch `
 - **▥** nella ricerca apre il lettore di codici a barre: i valori arrivano da Open Food Facts e vanno controllati con l'etichetta prima di salvare. La lettura con la fotocamera funziona solo su Chrome (Firefox non ha l'API BarcodeDetector): su Firefox si scrive il codice EAN a mano.
 - Il pallino in alto a destra: verde = sincronizzato, giallo = modifiche in coda, rosso = offline.
 
+## Pasti liberi e giorni stimati
+
+Per cene, cenoni e feste in cui non riesci a segnare tutto:
+
+- Nel pannello **Aggiungi** di ogni pasto, in cima, c'è la riga **Pasto libero, a occhio** con le stime rapide: **Cena abbondante** (1200 kcal), **Cenone** (2000), **Festa** (3000). Un tocco aggiunge la voce al pasto; poi la correggi con **− / +** (100 kcal alla volta) o toccandola.
+- Sono normali alimenti della categoria **Stime** nella scheda Alimenti, con unità **kcal**: la quantità è la stima stessa (es. "Cenone 2.000 kcal"). Le modifichi, o ne aggiungi altre, dal **Ricettario** (categoria Stime, unità kcal): la riga mostra tutti gli alimenti di quella categoria.
+- Macro stimati con proporzioni tipiche di un pasto fuori casa: 15% proteine, 45% carboidrati, 40% grassi (circa un terzo saturi). Non sono precisi, ma tengono la media molto più vicina al vero di un giorno lasciato a metà.
+- Un giorno con una stima (quantità > 0) diventa **stimato** da solo. Sotto il riepilogo del diario c'è la bandierina **≈ Giorno stimato**: toccandola togli o rimetti il segno a mano (per esempio se hai segnato tutto voce per voce ma sai che è approssimato). Il segno a mano vince su quello automatico e si salva in Impostazioni, colonne N:O; riportandolo uguale all'automatico la riga sparisce.
+- Nello **Storico** i giorni stimati hanno la barra ambra e l'etichetta "≈ stimato". Sopra le medie scegli **Con i giorni stimati** o **Senza**: la scelta vale anche per le medie dei mesi, che riportano quanti giorni stimati contengono.
+
 ## Storico
 
 - Lo **Storico** mostra il grafico degli ultimi 7/14/30 giorni, poi i **giorni** non ancora condensati e sotto i **mesi** condensati (media al giorno sui giorni registrati).
 - Dal **15 di ogni mese** il mese precedente viene condensato: i suoi totali diventano una riga della scheda **Mesi** e le sue righe si spostano dal **Diario** all'**Archivio**. Prima del 15 vedi quindi i giorni del mese scorso e di quello corrente, dopo il 15 solo quelli del mese corrente.
 - Lo fa il trigger notturno (`installaTrigger`, una volta sola): gira ogni notte tra le 3 e le 4 e lavora solo quando c'è un mese da chiudere, quindi se un 15 salta recupera la notte dopo. Se il trigger manca, la condensazione parte comunque alla prima apertura dello Storico dopo il 15.
 - Perché: lo script legge tutto il Diario a ogni richiesta, quindi tenerlo corto (al massimo un mese e mezzo) mantiene l'app veloce. L'Archivio si legge solo in casi rari (un giorno vecchio aperto dall'app, una voce archiviata modificata, il grafico a 30 giorni subito dopo il 15) e solo per la parte che serve.
-- I giorni archiviati restano consultabili e modificabili dall'app; se modifichi o elimini una voce archiviata, la riga del mese in **Mesi** si ricalcola.
+- I giorni archiviati restano consultabili e modificabili dall'app; se modifichi o elimini una voce archiviata, o cambi a mano il segno "stimato" di un suo giorno, la riga del mese in **Mesi** si ricalcola.
 - Dall'editor: **`anteprimaCondensazione`** mostra nel log cosa verrebbe condensato senza toccare il foglio; **`condensaMesi`** la esegue subito.
 
 ## Aggiornare il backend

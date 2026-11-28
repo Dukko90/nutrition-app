@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-11-28.20';
+const APP_VERSION = '2026-11-28.21';
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
 const state = {
@@ -70,6 +70,8 @@ const state = {
   outbox: store.get('outbox', []),      // operazioni in attesa
   recent: store.get('recent', []),      // nomi usati di recente
   template: store.get('template', []),  // template di inizio giorno: [{ pasto, alimento, quantita }]
+  stimati: store.get('stimati', {}),    // giorni segnati a mano: { 'YYYY-MM-DD': true | false }
+  histStime: store.get('histStime', true), // Storico: includere i giorni stimati nelle medie
   date: todayStr(),
   view: 'day',
   histDays: 14,
@@ -135,6 +137,37 @@ function sum(entries) {
     kcal: a.kcal + (e.kcal || 0), p: a.p + (e.p || 0), c: a.c + (e.c || 0), l: a.l + (e.l || 0),
   }), { kcal: 0, p: 0, c: 0, l: 0 });
 }
+/* Stime: alimenti di categoria "Stime" (pasti liberi stimati a occhio) e giorni stimati */
+function isStima(food) { return Boolean(food) && norm(food.categoria) === 'stime'; }
+function stimeFoods() {
+  return state.foods.filter(isStima).sort((a, b) => a.qta - b.qta || a.nome.localeCompare(b.nome));
+}
+/**
+ * Stato "stimato" di un giorno: automatico se c'è una voce di categoria Stime (quantità > 0),
+ * ma il segno messo a mano (sì o no) vince sempre.
+ */
+function dayStima(date, entries = entriesFor(date)) {
+  const auto = entries.some(e => Number(e.quantita) > 0 && isStima(byName.get(norm(e.alimento))));
+  const manuale = Object.prototype.hasOwnProperty.call(state.stimati, date) ? state.stimati[date] : null;
+  return { auto, manuale, stimato: manuale === null ? auto : manuale };
+}
+/** Segna (true), toglie (false) o riporta all'automatico (null) il flag del giorno. */
+function setStimato(date, value) {
+  if (value === null) delete state.stimati[date]; else state.stimati[date] = value;
+  store.set('stimati', state.stimati);
+  queue({ type: 'stima', date, stimato: value });
+  render();
+  flush();
+}
+function toggleStimato(date) {
+  const st = dayStima(date);
+  const want = !st.stimato;
+  setStimato(date, want === st.auto ? null : want);
+  toast(want ? 'Giorno segnato come stimato' : 'Giorno non più stimato', {
+    label: 'Annulla', fn: () => setStimato(date, st.manuale),
+  });
+}
+
 function defaultMeal() {
   const h = new Date().getHours();
   const want = h < 11 ? 'Colazione' : h < 15 ? 'Pasto 1' : h < 19 ? 'Varie' : 'Pasto 2';
@@ -208,6 +241,10 @@ function queue(op) {
     // conta solo l'ultima versione del template
     state.outbox = state.outbox.filter((o, k) => k < start || o.type !== 'template');
   }
+  if (op.type === 'stima') {
+    // conta solo l'ultima scelta per lo stesso giorno
+    state.outbox = state.outbox.filter((o, k) => k < start || o.type !== 'stima' || o.date !== op.date);
+  }
   if (op.type === 'passo') {
     // conta solo l'ultimo passo scelto per lo stesso alimento
     state.outbox = state.outbox.filter((o, k) => k < start || o.type !== 'passo' || norm(o.nome) !== norm(op.nome));
@@ -262,6 +299,8 @@ async function flush() {
           store.set('tplSynced', true);
         } else if (op.type === 'passo') {
           await apiPost('setPasso', { nome: op.nome, passo: op.passo });
+        } else if (op.type === 'stima') {
+          await apiPost('setStimato', { date: op.date, stimato: op.stimato });
         } else if (op.type === 'delete') {
           await apiPost('delete', { id: op.id });
           for (const d of Object.keys(state.days)) state.days[d] = state.days[d].filter(e => e.id !== op.id);
@@ -279,7 +318,9 @@ async function flush() {
             ? 'Template salvato solo sul telefono: serve la nuova versione dello script'
             : op.type === 'passo' && old
               ? 'Passo non salvato nel foglio: serve la nuova versione dello script'
-              : 'Non salvato: ' + err.message);
+              : op.type === 'stima' && old
+                ? 'Giorno stimato salvato solo sul telefono: serve la nuova versione dello script'
+                : 'Non salvato: ' + err.message);
         } else {
           break; // rete assente: riprovo più tardi
         }
@@ -388,6 +429,15 @@ async function loadCatalog(showToast = false) {
     state.pasti = data.pasti.length ? data.pasti : DEFAULT_PASTI;
     state.preferiti = data.preferiti;
     state.obiettivi = normGoals(data.obiettivi);
+    if (data.giorniStimati && typeof data.giorniStimati === 'object') {
+      // giorni segnati a mano nel foglio, più le scelte ancora in coda
+      state.stimati = { ...data.giorniStimati };
+      for (const o of state.outbox) {
+        if (o.type !== 'stima') continue;
+        if (o.stimato === null) delete state.stimati[o.date]; else state.stimati[o.date] = o.stimato;
+      }
+      store.set('stimati', state.stimati);
+    }
     byName = indexFoods(state.foods);
     store.set('foods', state.foods);
     store.set('pasti', state.pasti);
@@ -427,6 +477,12 @@ function addEntry(food, qty, pasto, date = state.date) {
     ordine: nextOrder(date, pasto),
   };
   queue({ type: 'add', entry });
+  // una stima segna il giorno come stimato: tolgo un eventuale "no" messo a mano
+  if (isStima(food) && Number(qty) > 0 && state.stimati[date] === false) {
+    delete state.stimati[date];
+    store.set('stimati', state.stimati);
+    queue({ type: 'stima', date, stimato: null });
+  }
   state.recent = [food.nome, ...state.recent.filter(n => n !== food.nome)].slice(0, 15);
   store.set('recent', state.recent);
   render();
@@ -540,6 +596,15 @@ function renderDay() {
       ${has ? `<div class="mst st-${st}">${goalStatusText(v, goal)}</div>` : ''}
     </div>`;
   }).join('');
+
+  // Giorno stimato
+  const est = dayStima(state.date, entries);
+  const flag = $('#dayFlag');
+  flag.className = 'day-flag' + (est.stimato ? ' on' : '');
+  flag.innerHTML = est.stimato
+    ? `<span class="df-main">≈ Giorno stimato</span><span class="df-sub">${est.manuale === true ? 'segnato a mano' : 'contiene una stima'} · tocca per togliere</span>`
+    : `<span class="df-main">≈ Segna come stimato</span>${est.manuale === false && est.auto ? '<span class="df-sub">tolto a mano</span>' : ''}`;
+  flag.onclick = () => toggleStimato(state.date);
 
   // Pasti
   const known = new Set(state.pasti);
@@ -826,6 +891,13 @@ async function renderHistory() {
     const rows = Array.isArray(data) ? data : data.days;
     const giorni = Array.isArray(data) ? data : (data.giorni || data.days);
     const mesi = Array.isArray(data) ? [] : (data.mesi || []);
+    // giorno stimato: dal diario sul telefono se c'è (più aggiornato), altrimenti dal foglio
+    const est = r => {
+      if (state.days[r.date]) return dayStima(r.date).stimato;
+      if (Object.prototype.hasOwnProperty.call(state.stimati, r.date)) return state.stimati[r.date];
+      return Boolean(r.stimato ?? r.auto);
+    };
+    const incl = state.histStime;
     const g = state.obiettivi;
     const gk = g.kcal;
     const max = Math.max(gk.max || 0, gk.min || 0, ...rows.map(r => r.kcal), 500) * 1.1;
@@ -840,7 +912,8 @@ async function renderHistory() {
       const x = i * bw + bw * 0.15, w = bw * 0.7;
       const top = r.kcal ? y(r.kcal) : H - padB - 2;
       const bst = r.kcal ? goalState(r.kcal, gk) : null;
-      svg += `<rect class="bar${r.kcal ? '' : ' zero'}${bst === 'over' ? ' over' : ''}" x="${x}" y="${top}" width="${w}" height="${H - padB - top}" rx="2"><title>${r.date}: ${fmt(r.kcal)} kcal</title></rect>`;
+      const e = r.kcal && est(r);
+      svg += `<rect class="bar${r.kcal ? '' : ' zero'}${bst === 'over' ? ' over' : ''}${e ? ' est' : ''}" x="${x}" y="${top}" width="${w}" height="${H - padB - top}" rx="2"><title>${r.date}: ${fmt(r.kcal)} kcal${e ? ' (stimato)' : ''}</title></rect>`;
       const step = rows.length > 14 ? 5 : rows.length > 7 ? 2 : 1;
       if (i % step === 0 || i === rows.length - 1) {
         svg += `<text x="${x + w / 2}" y="${H - 6}" text-anchor="middle">${parseDate(r.date).getDate()}</text>`;
@@ -852,8 +925,18 @@ async function renderHistory() {
     $('#histChart').innerHTML = svg;
 
     const logged = rows.filter(r => r.n > 0 || r.kcal > 0);
-    const avg = k => logged.length ? logged.reduce((a, r) => a + r[k], 0) / logged.length : 0;
-    $('#histStats').innerHTML = `<h2>Media dei giorni registrati (${logged.length})</h2>
+    const nEst = logged.filter(est).length;
+    const used = incl ? logged : logged.filter(r => !est(r));
+    const avg = k => used.length ? used.reduce((a, r) => a + r[k], 0) / used.length : 0;
+    const showSeg = nEst > 0 || mesi.some(m => m.stimati > 0);
+    $('#histStats').innerHTML = `<h2>Media dei giorni registrati (${used.length})</h2>
+      ${showSeg ? `<div class="seg" id="histEst">
+        <button data-v="1" class="${incl ? 'on' : ''}">Con i giorni stimati</button>
+        <button data-v="0" class="${incl ? '' : 'on'}">Senza</button>
+      </div>
+      <p class="muted small est-note">${nEst
+        ? `${nEst} ${nEst === 1 ? 'giorno stimato' : 'giorni stimati'} nel periodo${incl ? ', inclusi nella media' : ', esclusi dalla media'}.`
+        : 'Nessun giorno stimato nel periodo.'}</p>` : ''}
       <div class="stats">
         <div><b>${fmt(avg('kcal'))}</b><span>kcal</span></div>
         <div><b>${fmt(avg('p'))}</b><span>proteine g</span></div>
@@ -862,15 +945,28 @@ async function renderHistory() {
       </div>`;
     // giorni non ancora condensati (dal più recente), poi i mesi condensati
     $('#histList').innerHTML = '<h2>Giorni</h2>' + giorni.slice().reverse().map(r => `<div class="li">
-      <button data-date="${r.date}">${esc(prettyDate(r.date))}</button>
+      <span><button data-date="${r.date}">${esc(prettyDate(r.date))}</button>${r.kcal && est(r) ? ' <span class="badge est">≈ stimato</span>' : ''}</span>
       <span>${r.kcal ? fmt(r.kcal) + ' kcal · P ' + fmt(r.p) + ' C ' + fmt(r.c) + ' L ' + fmt(r.l) : '<span class="muted">-</span>'}</span>
     </div>`).join('');
     const box = $('#histMonths');
     box.hidden = !mesi.length;
-    box.innerHTML = mesi.length ? '<h2>Mesi</h2><p class="muted small">Media al giorno sui giorni registrati. Dal 15 di ogni mese il mese precedente viene condensato qui.</p>' + mesi.map(m => `<div class="li month">
-      <div><b>${esc(monthName(m.mese))}</b><small>${m.giorni} ${m.giorni === 1 ? 'giorno registrato' : 'giorni registrati'}</small></div>
-      <span>${m.giorni ? fmt(m.kcal) + ' kcal · P ' + fmt(m.p) + ' C ' + fmt(m.c) + ' L ' + fmt(m.l) : '<span class="muted">-</span>'}</span>
+    const mVal = m => {
+      if (!m.giorni) return '<span class="muted">-</span>';
+      const v = incl || !m.stimati ? m : m.senza;
+      if (!v) return '<span class="muted">tutti stimati</span>';
+      return fmt(v.kcal) + ' kcal · P ' + fmt(v.p) + ' C ' + fmt(v.c) + ' L ' + fmt(v.l);
+    };
+    box.innerHTML = mesi.length ? `<h2>Mesi</h2><p class="muted small">Media al giorno sui giorni registrati${incl ? '' : ' (senza i giorni stimati)'}. Dal 15 di ogni mese il mese precedente viene condensato qui.</p>` + mesi.map(m => `<div class="li month">
+      <div><b>${esc(monthName(m.mese))}</b><small>${m.giorni} ${m.giorni === 1 ? 'giorno registrato' : 'giorni registrati'}${m.stimati ? ` · <span class="est-txt">${m.stimati} ${m.stimati === 1 ? 'stimato' : 'stimati'}</span>` : ''}</small></div>
+      <span>${mVal(m)}</span>
     </div>`).join('') : '';
+    $$('#histEst button').forEach(b => {
+      b.onclick = () => {
+        state.histStime = b.dataset.v === '1';
+        store.set('histStime', state.histStime);
+        draw(data);
+      };
+    });
     $$('#histList button').forEach(b => {
       b.onclick = () => { state.date = b.dataset.date; switchView('day'); loadDay(state.date); };
     });
@@ -1120,6 +1216,7 @@ function openAdd(pasto = defaultMeal(), presetQuery = '', onPick = null) {
       <input class="search" id="q" type="search" placeholder="Cerca alimento o ricetta" autocomplete="off" value="${esc(presetQuery)}">
       <button class="step" id="scanBtn" title="Scansiona codice a barre" aria-label="Scansiona">▥</button>
     </div>
+    <div id="stime"></div>
     <div id="favs"></div>
     <div class="results" id="results"></div>
   `, body => {
@@ -1133,6 +1230,31 @@ function openAdd(pasto = defaultMeal(), presetQuery = '', onPick = null) {
         : '';
       $$('#favs .chip', body).forEach(c => {
         c.onclick = () => openQty(byName.get(norm(c.dataset.n)), meal, c.dataset.q ? Number(c.dataset.q) : null);
+      });
+      // stime rapide per i pasti liberi: un tocco aggiunge la voce e il giorno diventa "stimato"
+      const stime = onPick ? [] : stimeFoods();
+      $('#stime', body).innerHTML = stime.length && !q.value
+        ? `<div class="sec-label">Pasto libero, a occhio</div><div class="chips">${stime.map(f =>
+          `<button class="chip stima" data-n="${esc(f.nome)}">≈ ${esc(f.nome)} · ${fmtQ(f.qta)} ${esc(f.unita)}</button>`).join('')}</div>`
+        : '';
+      $$('#stime .chip', body).forEach(c => {
+        c.onclick = () => {
+          const food = byName.get(norm(c.dataset.n));
+          if (!food) return;
+          const date = state.date;
+          const before = state.stimati[date];
+          const entry = addEntry(food, food.qta, meal);
+          closeSheet();
+          toast(`${food.nome} in ${meal}: giorno stimato`, {
+            label: 'Annulla',
+            fn: () => {
+              queue({ type: 'delete', id: entry.id });
+              if (before === false) setStimato(date, false);
+              render();
+              flush();
+            },
+          });
+        };
       });
       $('#results', body).innerHTML = results(q.value);
       $$('#results .res', body).forEach(b => {
@@ -1190,7 +1312,7 @@ function openQty(food, meal, presetQty = null, entry = null, replace = null, hin
   if (!food && !entry) { toast('Alimento non trovato nel catalogo'); return; }
   const unit = food ? food.unita : entry.unita;
   const name = food ? food.nome : entry.alimento;
-  let qty = entry ? entry.quantita : hint !== null ? '' : (presetQty ?? (food.qta >= 50 ? 100 : food.qta));
+  let qty = entry ? entry.quantita : hint !== null ? '' : (presetQty ?? (isStima(food) || food.qta < 50 ? food.qta : 100));
   let pasto = entry ? entry.pasto : meal;
   // il passo si può cambiare qui sotto (campo "Passo − / +") solo per le voci del catalogo
   const custom = food && (!entry || entry.unita === food.unita);
@@ -1220,7 +1342,8 @@ function openQty(food, meal, presetQty = null, entry = null, replace = null, hin
     ${entry ? '<div style="height:8px"></div><button class="btn danger" id="del">Elimina</button>' : ''}
   `, body => {
     const input = $('#qty', body);
-    const presets = ['g', 'ml'].includes(unit) ? [30, 50, 80, 100, 150, 200, 250] : [0.5, 1, 2, 3, 4];
+    const presets = ['g', 'ml'].includes(unit) ? [30, 50, 80, 100, 150, 200, 250]
+      : unit === 'kcal' ? [500, 800, 1200, 1600, 2000, 3000] : [0.5, 1, 2, 3, 4];
     $('#presets', body).innerHTML =
       (hint ? `<button class="chip fav" data-v="${hint}">abituale · ${fmtQ(hint)} ${esc(unit)}</button>` : '') +
       presets.map(p => `<button class="chip" data-v="${p}">${fmtQ(p)} ${esc(unit)}</button>`).join('');
@@ -1341,12 +1464,12 @@ function swapEntry(old, food, qty) {
 
 /**
  * Passo dei pulsanti − / +: quello dell'alimento (colonna Passo di Alimenti o Ricette),
- * altrimenti 10 per grammi e millilitri e 1 per le altre unità.
+ * altrimenti 10 per grammi e millilitri, 100 per le kcal (stime) e 1 per le altre unità.
  */
 function stepOf(food, unit = food ? food.unita : '') {
   const p = food ? Number(food.passo) : 0;
   if (p > 0 && (!unit || unit === food.unita)) return p;
-  return ['g', 'ml'].includes(unit) ? 10 : 1;
+  return ['g', 'ml'].includes(unit) ? 10 : unit === 'kcal' ? 100 : 1;
 }
 
 /** Cambia il passo di un alimento: subito nell'app, poi nel foglio (anche offline, in coda). */
@@ -1397,7 +1520,8 @@ function openNewFood(pre = {}, meal = null, opts = {}) {
   const edit = opts.edit || null;
   const cats = [...new Set(state.foods.filter(f => f.tipo === 'alimento').map(f => f.categoria).filter(Boolean))].sort();
   if (pre.categoria && !cats.includes(pre.categoria)) cats.push(pre.categoria);
-  const units = ['g', 'ml', 'un', 'porz', 'ft'];
+  if (!cats.some(c => norm(c) === 'stime')) cats.push('Stime');
+  const units = ['g', 'ml', 'un', 'porz', 'ft', 'kcal'];
   if (pre.unita && !units.includes(pre.unita)) units.push(pre.unita);
   openSheet(`
     <div class="sheet-head"><h2>${edit ? 'Modifica alimento' : 'Nuovo alimento'}</h2>

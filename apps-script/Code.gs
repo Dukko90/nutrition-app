@@ -21,6 +21,10 @@ const TPL_COL = 10;     // Impostazioni J:L = template di inizio giorno (pasto, 
 // Colonna "Passo" (passo dei pulsanti − / + nell'app; vuota = 10 per g/ml, 1 altrimenti)
 const PASSO_COL = { Alimenti: 11, Ricette: 10 }; // Alimenti K, Ricette J
 const TZ = 'Europe/Rome';
+// Giorni stimati: un giorno è "stimato" se contiene una voce di categoria Stime (quantità > 0),
+// oppure se è segnato a mano in Impostazioni N:O (Data, Stimato sì/no), che vince sull'automatico.
+const STIME_CAT = 'stime';
+const STIMA_COL = 14; // Impostazioni N (data), O (sì/no), dalla riga 4
 
 /* ------------------------------------------------------------------ */
 /* Setup                                                               */
@@ -133,6 +137,8 @@ function handle_(req) {
         return json_(Object.assign({ ok: true }, withLock_(() => deleteFood_(req.nome))));
       case 'setPasso':
         return json_({ ok: true, food: withLock_(() => setPasso_(req.nome, req.passo)) });
+      case 'setStimato':
+        return json_(Object.assign({ ok: true }, withLock_(() => setStimato_(req.date, req.stimato))));
       default:
         throw new Error('Azione sconosciuta: ' + req.action);
     }
@@ -288,7 +294,91 @@ function bootstrap_() {
     preferiti: preferiti,
     obiettivi: { kcal: goals[0], p: goals[1], c: goals[2], l: goals[3] },
     template: template_(imp),
+    giorniStimati: segnati_(imp),
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* Giorni stimati                                                      */
+/* ------------------------------------------------------------------ */
+
+/** Giorni segnati a mano (Impostazioni N:O): { 'yyyy-MM-dd': true | false }. */
+function segnati_(imp) {
+  imp = imp || sheet_(SH.IMPOSTAZIONI);
+  const out = {};
+  const last = imp.getLastRow();
+  if (imp.getMaxColumns() < STIMA_COL + 1 || last < 4) return out;
+  imp.getRange(4, STIMA_COL, last - 3, 2).getValues().forEach(r => {
+    const k = cellDate_(r[0]);
+    const v = key_(r[1]);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(k) || !v) return;
+    out[k] = v === 'sì' || v === 'si' || v === 'true' || v === 'vero' || v === 'x';
+  });
+  return out;
+}
+
+/**
+ * Contesto per riconoscere i giorni stimati: nomi degli alimenti di categoria Stime
+ * e giorni segnati a mano. stimato(k, auto) dice se il giorno k conta come stimato.
+ */
+function stimeCtx_(cat) {
+  cat = cat || catalog_();
+  const nomi = {};
+  cat.foods.forEach(f => { if (key_(f.categoria) === STIME_CAT) nomi[key_(f.nome)] = true; });
+  const ov = segnati_();
+  return {
+    nomi: nomi,
+    ov: ov,
+    stimato: (k, auto) => (Object.prototype.hasOwnProperty.call(ov, k) ? ov[k] : Boolean(auto)),
+  };
+}
+
+/** Giorni con almeno una voce di categoria Stime e quantità > 0: { 'yyyy-MM-dd': true }. */
+function autoStimati_(rows, ctx) {
+  const out = {};
+  rows.forEach(r => {
+    if (r[3] && ctx.nomi[key_(r[3])] && num_(r[4]) > 0) out[cellDate_(r[0])] = true;
+  });
+  return out;
+}
+
+/**
+ * Segna o toglie a mano il flag "stimato" di un giorno.
+ * stimato: true / false, oppure null (o '') per tornare all'automatico (cancella la riga).
+ */
+function setStimato_(date, stimato) {
+  parseDate_(date);
+  const imp = sheet_(SH.IMPOSTAZIONI);
+  colonneStima_(imp);
+  const last = imp.getLastRow();
+  const old = last >= 4 ? imp.getRange(4, STIMA_COL, last - 3, 2).getValues() : [];
+  const rows = old.filter(r => cellDate_(r[0]) && cellDate_(r[0]) !== date)
+    .map(r => [parseDate_(cellDate_(r[0])), r[1]]);
+  const auto = stimato === null || stimato === undefined || stimato === '';
+  if (!auto) rows.push([parseDate_(date), stimato === true || stimato === 'true' || stimato === 'sì' ? 'sì' : 'no']);
+  rows.sort((a, b) => b[0] - a[0]); // dal più recente
+  if (3 + rows.length >= imp.getMaxRows()) imp.insertRowsAfter(imp.getMaxRows(), 3 + rows.length - imp.getMaxRows() + 10);
+  if (old.length) imp.getRange(4, STIMA_COL, old.length, 2).clearContent();
+  if (rows.length) imp.getRange(4, STIMA_COL, rows.length, 2).setValues(rows);
+  // giorno di un mese già condensato: aggiorno la sua riga in Mesi
+  if (mesiRows_().byKey[date.slice(0, 7)]) ricalcolaMese_(date.slice(0, 7));
+  const ctx = stimeCtx_();
+  const entries = day_(date).map(e => [e.date, '', '', e.alimento, e.quantita]);
+  const a = Boolean(autoStimati_(entries, ctx)[date]);
+  return { date: date, auto: a, manuale: auto ? null : ctx.ov[date], stimato: ctx.stimato(date, a), giorniStimati: ctx.ov };
+}
+
+/** Crea la sezione "Giorni stimati" in Impostazioni (colonne N:O) se manca. */
+function colonneStima_(imp) {
+  if (imp.getMaxColumns() < STIMA_COL + 1) imp.insertColumnsAfter(imp.getMaxColumns(), STIMA_COL + 1 - imp.getMaxColumns());
+  if (String(imp.getRange(3, STIMA_COL).getValue()).trim()) return;
+  imp.getRange(2, STIMA_COL).setValue('Giorni stimati a mano').setFontWeight('bold').setFontSize(12).setFontColor('#24292f');
+  imp.getRange(3, STIMA_COL, 1, 2).setValues([['Data', 'Stimato']])
+    .setBackground('#24292f').setFontColor('#ffffff').setFontWeight('bold');
+  imp.getRange(4, STIMA_COL, imp.getMaxRows() - 3, 1).setNumberFormat('dd/mm/yyyy');
+  imp.setColumnWidth(STIMA_COL - 1, 40);
+  imp.setColumnWidth(STIMA_COL, 110);
+  imp.setColumnWidth(STIMA_COL + 1, 90);
 }
 
 /* ------------------------------------------------------------------ */
@@ -393,6 +483,8 @@ function history_(days, end) {
   // il grafico può risalire a un mese già archiviato: leggo solo la coda dell'Archivio
   const all = windowStart < giorniStart ? senzaDoppioni_(rows, archivioDal_(windowStart)) : rows;
 
+  const ctx = stimeCtx_();
+  const auto = autoStimati_(all, ctx);
   const out = {};
   for (let d = parseDate_(from); fmtDate_(d) <= endStr; d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1)) {
     const k = fmtDate_(d);
@@ -406,7 +498,8 @@ function history_(days, end) {
   const keys = Object.keys(out).sort();
   const pick = k => {
     const t = out[k];
-    return { date: k, kcal: round2_(t.kcal), p: round2_(t.p), c: round2_(t.c), l: round2_(t.l), n: t.n };
+    return { date: k, kcal: round2_(t.kcal), p: round2_(t.p), c: round2_(t.c), l: round2_(t.l), n: t.n,
+      auto: Boolean(auto[k]), stimato: ctx.stimato(k, auto[k]) };
   };
   return {
     days: keys.filter(k => k >= windowStart).map(pick),
@@ -414,8 +507,12 @@ function history_(days, end) {
     mesi: Object.keys(mesi).sort().reverse().map(k => {
       const m = mesi[k];
       const avg = v => (m.giorni ? round2_(v / m.giorni) : 0);
+      const sg = m.giorni - m.stimati;
+      const savg = v => round2_(v / sg);
       return { mese: k, giorni: m.giorni, n: m.n, kcal: avg(m.kcal), p: avg(m.p), c: avg(m.c), l: avg(m.l),
-        tot: { kcal: round2_(m.kcal), p: round2_(m.p), c: round2_(m.c), l: round2_(m.l) } };
+        tot: { kcal: round2_(m.kcal), p: round2_(m.p), c: round2_(m.c), l: round2_(m.l) },
+        stimati: m.stimati,
+        senza: sg > 0 ? { kcal: savg(m.sk), p: savg(m.sp), c: savg(m.sc), l: savg(m.sl) } : null };
     }),
   };
 }
@@ -565,8 +662,9 @@ function delete_(id) {
  */
 
 const GIORNO_CONDENSA = 15;
-const MESI_COLS = 12;
-const MESI_HEAD = ['Mese', 'Giorni', 'Kcal/giorno', 'Prot/giorno', 'Carb/giorno', 'Lip/giorno',
+const MESI_COLS = 17;
+const MESI_HEAD = ['Mese', 'Giorni', 'Giorni stimati', 'Kcal/giorno', 'Prot/giorno', 'Carb/giorno', 'Lip/giorno',
+  'Kcal/giorno senza stime', 'Prot/giorno senza stime', 'Carb/giorno senza stime', 'Lip/giorno senza stime',
   'Kcal totali', 'Prot totali', 'Carb totali', 'Lip totali', 'Voci', 'Condensato il'];
 const ARCHIVIO_BLOCCO = 400; // righe lette per volta dalla coda dell'Archivio
 
@@ -595,17 +693,30 @@ function rowMonth_(r) {
   return cellDate_(r[0]).slice(0, 7);
 }
 
-/** Totali di un insieme di righe del Diario; contano solo i giorni con kcal > 0. */
-function statMese_(rows) {
+/**
+ * Totali di un insieme di righe del Diario; contano solo i giorni con kcal > 0.
+ * Con ctx (stimeCtx_) conta anche i giorni stimati e tiene a parte i totali dei giorni non stimati
+ * (sk, sp, sc, sl), per le medie "senza stime".
+ */
+function statMese_(rows, ctx) {
+  ctx = ctx || stimeCtx_();
+  const auto = autoStimati_(rows, ctx);
   const perDay = {};
-  const t = { giorni: 0, kcal: 0, p: 0, c: 0, l: 0, n: 0 };
   rows.forEach(r => {
     if (!r[3]) return;
     const k = cellDate_(r[0]);
-    perDay[k] = (perDay[k] || 0) + num_(r[6]);
-    t.kcal += num_(r[6]); t.p += num_(r[7]); t.c += num_(r[8]); t.l += num_(r[9]); t.n += 1;
+    const d = perDay[k] || (perDay[k] = { kcal: 0, p: 0, c: 0, l: 0, n: 0 });
+    d.kcal += num_(r[6]); d.p += num_(r[7]); d.c += num_(r[8]); d.l += num_(r[9]); d.n += 1;
   });
-  t.giorni = Object.keys(perDay).filter(k => perDay[k] > 0).length;
+  const t = { giorni: 0, stimati: 0, kcal: 0, p: 0, c: 0, l: 0, n: 0, sk: 0, sp: 0, sc: 0, sl: 0 };
+  Object.keys(perDay).forEach(k => {
+    const d = perDay[k];
+    t.kcal += d.kcal; t.p += d.p; t.c += d.c; t.l += d.l; t.n += d.n;
+    if (!(d.kcal > 0)) return;
+    t.giorni += 1;
+    if (ctx.stimato(k, auto[k])) { t.stimati += 1; return; }
+    t.sk += d.kcal; t.sp += d.p; t.sc += d.c; t.sl += d.l;
+  });
   return t;
 }
 
@@ -626,11 +737,28 @@ function mesiRows_() {
   const s = ss_().getSheetByName(SH.MESI);
   const byKey = {};
   if (s && s.getLastRow() > 1) {
-    s.getRange(2, 1, s.getLastRow() - 1, MESI_COLS).getValues().forEach(r => {
+    const cols = Math.min(s.getMaxColumns(), MESI_COLS);
+    // scheda creata prima dei giorni stimati: 12 colonne, senza "Giorni stimati" in C
+    const vecchia = String(s.getRange(1, 3).getValue()).trim() === 'Kcal/giorno';
+    s.getRange(2, 1, s.getLastRow() - 1, cols).getValues().forEach(r => {
       const k = cellMonth_(r[0]);
       if (!k) return;
-      byKey[k] = { giorni: num_(r[1]), kcal: num_(r[6]), p: num_(r[7]), c: num_(r[8]), l: num_(r[9]),
-        n: num_(r[10]), at: r[11] };
+      let m;
+      if (vecchia) {
+        m = { giorni: num_(r[1]), stimati: 0, kcal: num_(r[6]), p: num_(r[7]), c: num_(r[8]), l: num_(r[9]),
+          n: num_(r[10]), at: r[11] };
+      } else {
+        m = { giorni: num_(r[1]), stimati: num_(r[2]), kcal: num_(r[11]), p: num_(r[12]), c: num_(r[13]), l: num_(r[14]),
+          n: num_(r[15]), at: r[16] };
+      }
+      // totali dei giorni non stimati, dalle medie "senza stime" (vuote = nessun giorno stimato)
+      const sg = m.giorni - m.stimati;
+      const senza = !vecchia && r[7] !== '' && r[7] !== null && r[7] !== undefined;
+      m.sk = senza ? num_(r[7]) * sg : m.stimati ? 0 : m.kcal;
+      m.sp = senza ? num_(r[8]) * sg : m.stimati ? 0 : m.p;
+      m.sc = senza ? num_(r[9]) * sg : m.stimati ? 0 : m.c;
+      m.sl = senza ? num_(r[10]) * sg : m.stimati ? 0 : m.l;
+      byKey[k] = m;
     });
   }
   return { sheet: s, byKey: byKey };
@@ -643,10 +771,16 @@ function scriviMesi_(byKey) {
   const rows = keys.map(k => {
     const m = byKey[k];
     const avg = v => (m.giorni ? round2_(v / m.giorni) : 0);
-    return [new Date(Number(k.slice(0, 4)), Number(k.slice(5, 7)) - 1, 1), m.giorni,
+    const sg = m.giorni - (m.stimati || 0);
+    const savg = v => (sg > 0 ? round2_(v / sg) : '');
+    return [new Date(Number(k.slice(0, 4)), Number(k.slice(5, 7)) - 1, 1), m.giorni, m.stimati || 0,
       avg(m.kcal), avg(m.p), avg(m.c), avg(m.l),
+      savg(m.sk), savg(m.sp), savg(m.sc), savg(m.sl),
       round2_(m.kcal), round2_(m.p), round2_(m.c), round2_(m.l), m.n, m.at || ''];
   });
+  // scheda vecchia (12 colonne): la porto al nuovo formato
+  if (s.getMaxColumns() < MESI_COLS) s.insertColumnsAfter(s.getMaxColumns(), MESI_COLS - s.getMaxColumns());
+  intestaMesi_(s);
   const need = 1 + Math.max(rows.length, 1); // intestazione + righe (almeno una)
   const max = s.getMaxRows();
   if (max < need) s.insertRowsAfter(max, need - max);
@@ -663,12 +797,17 @@ function creaMesi_() {
   if (s.getMaxColumns() > MESI_COLS) s.deleteColumns(MESI_COLS + 1, s.getMaxColumns() - MESI_COLS);
   s.setHiddenGridlines(true);
   s.setFrozenRows(1);
+  intestaMesi_(s);
+  return s;
+}
+
+/** Intestazione e larghezze della scheda Mesi. */
+function intestaMesi_(s) {
   s.getRange(1, 1, 1, MESI_COLS).setValues([MESI_HEAD])
     .setFontColor('#ffffff').setFontWeight('bold').setBackground('#24292f')
     .setHorizontalAlignment('center').setVerticalAlignment('middle').setWrap(true);
-  s.setRowHeight(1, 34);
-  [130, 64, 92, 92, 92, 92, 96, 96, 96, 96, 64, 130].forEach((w, i) => s.setColumnWidth(i + 1, w));
-  return s;
+  s.setRowHeight(1, 48);
+  [130, 64, 72, 92, 92, 92, 92, 100, 100, 100, 100, 96, 96, 96, 96, 64, 130].forEach((w, i) => s.setColumnWidth(i + 1, w));
 }
 
 /** Stile Primer chiaro: righe alterne, bordi tenui, formati dei numeri. */
@@ -682,12 +821,15 @@ function stileMesi_(s, need) {
   s.getRange(2, 1, n, MESI_COLS).setFontColor('#24292f').setVerticalAlignment('middle');
   s.getRange(2, 1, n, 1).setNumberFormat('mmmm yyyy').setFontWeight('bold').setHorizontalAlignment('left');
   s.getRange(2, 2, n, 1).setNumberFormat('0').setHorizontalAlignment('center');
-  s.getRange(2, 3, n, 1).setNumberFormat('#,##0').setFontWeight('bold').setFontColor('#0969da');
-  s.getRange(2, 4, n, 3).setNumberFormat('#,##0.0');
-  s.getRange(2, 7, n, 1).setNumberFormat('#,##0');
-  s.getRange(2, 8, n, 3).setNumberFormat('#,##0.0');
-  s.getRange(2, 11, n, 1).setNumberFormat('0').setHorizontalAlignment('center');
-  s.getRange(2, 12, n, 1).setNumberFormat('dd/mm/yyyy hh:mm').setHorizontalAlignment('center');
+  s.getRange(2, 3, n, 1).setNumberFormat('0;-0;').setHorizontalAlignment('center').setFontColor('#9a6700').setFontWeight('bold');
+  s.getRange(2, 4, n, 1).setNumberFormat('#,##0').setFontWeight('bold').setFontColor('#0969da');
+  s.getRange(2, 5, n, 3).setNumberFormat('#,##0.0');
+  s.getRange(2, 8, n, 1).setNumberFormat('#,##0').setFontWeight('bold').setFontColor('#1a7f37');
+  s.getRange(2, 9, n, 3).setNumberFormat('#,##0.0');
+  s.getRange(2, 12, n, 1).setNumberFormat('#,##0');
+  s.getRange(2, 13, n, 3).setNumberFormat('#,##0.0');
+  s.getRange(2, 16, n, 1).setNumberFormat('0').setHorizontalAlignment('center');
+  s.getRange(2, 17, n, 1).setNumberFormat('dd/mm/yyyy hh:mm').setHorizontalAlignment('center');
 }
 
 /** Scheda Archivio: copia vuota del Diario (stesse colonne, bande, formati e convalide). */
@@ -745,7 +887,7 @@ function ricalcolaMese_(k) {
   const rows = senzaDoppioni_(
     diarioRows_().rows.filter(r => rowMonth_(r) === k),
     archivioRows_().rows.filter(r => rowMonth_(r) === k));
-  const st = statMese_(rows);
+  const st = statMese_(rows, stimeCtx_());
   st.at = new Date();
   mesi.byKey[k] = st;
   scriviMesi_(mesi.byKey);
@@ -795,8 +937,9 @@ function condensa_(now, prova) {
 
   // 2) riepilogo in Mesi (se il mese c'era già, ricalcolo includendo le voci archiviate prima)
   const archRows = keys.some(k => mesi.byKey[k]) ? archivioRows_().rows : [];
+  const ctx = stimeCtx_();
   keys.forEach(k => {
-    const st = statMese_(senzaDoppioni_(gruppi[k].map(i => d.rows[i]), archRows.filter(r => rowMonth_(r) === k)));
+    const st = statMese_(senzaDoppioni_(gruppi[k].map(i => d.rows[i]), archRows.filter(r => rowMonth_(r) === k)), ctx);
     st.at = now;
     mesi.byKey[k] = st;
   });
