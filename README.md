@@ -66,7 +66,7 @@ Repo → **Settings → Pages** → *Source*: **Deploy from a branch**, branch `
 - Una ricetta si modifica dall'app scegliendo nome, porzioni, passo e ingredienti (quantità della ricetta intera): lo script scrive solo Ricette A, B, J e Ingredienti A:C, e i valori per porzione restano calcolati dalle formule del foglio. Rinominando una ricetta il nome cambia anche in Diario, Archivio, abituali e template.
 - Eliminando un alimento sparisce da Alimenti, dagli abituali e dal template; nelle ricette che lo usano resta come ingrediente "mancante" (vale 0). Eliminando una ricetta spariscono la sua riga in Ricette e i suoi ingredienti. Le voci già nel diario restano sempre.
 - Tocca una voce per cambiarne quantità o pasto, o per eliminarla (c'è "Annulla"). Con la matita **✎ cambia** accanto al nome lo sostituisci con un altro, mantenendo giorno, pasto e ora.
-- **Impostazioni → Database alimenti** aggiunge un alimento al foglio senza metterlo nel diario; dalla ricerca puoi scegliere tra "Salva e basta" e "Salva e aggiungi".
+- **Ricettario → + Alimento** aggiunge un alimento al foglio senza metterlo nel diario; dalla ricerca di Aggiungi puoi scegliere tra "Salva e basta" e "Salva e aggiungi".
 - **▥** nella ricerca apre il lettore di codici a barre: i valori arrivano da Open Food Facts e vanno controllati con l'etichetta prima di salvare. La lettura con la fotocamera funziona solo su Chrome (Firefox non ha l'API BarcodeDetector): su Firefox si scrive il codice EAN a mano.
 - Il pallino in alto a destra: verde = sincronizzato, giallo = modifiche in coda, rosso = offline.
 

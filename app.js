@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-11-28.18';
+const APP_VERSION = '2026-11-28.19';
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
 const state = {
@@ -1909,8 +1909,6 @@ function bind() {
   $('#syncNow').onclick = () => { flush(); loadDay(state.date); };
   $('#tplAdd').onclick = () => openAdd(defaultMeal(), '', addToTemplate);
   $('#tplFromDay').onclick = () => templateFromDay(state.date);
-  $('#dbNew').onclick = () => openNewFood({}, null);
-  $('#dbScan').onclick = () => openScanner(null);
 
   window.addEventListener('online', () => { updateSyncDot(); flush(); });
   window.addEventListener('offline', updateSyncDot);
