@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-11-28.15';
+const APP_VERSION = '2026-11-28.16';
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
 const state = {
@@ -498,6 +498,7 @@ function render() {
   $('#dateLabel').textContent = prettyDate(state.date) + (state.date === todayStr() ? '' : ' ↺');
   $('#dateLabel').title = parseDate(state.date).toLocaleDateString('it-IT', { dateStyle: 'full' });
   if (state.view === 'day') renderDay();
+  if (state.view === 'book') renderBook();
   updateSyncDot();
 }
 
@@ -907,13 +908,14 @@ function renderSettings() {
 
 function switchView(v) {
   state.view = v;
-  ['day', 'history', 'settings'].forEach(x => { $('#view-' + x).hidden = x !== v; });
+  ['day', 'history', 'book', 'settings'].forEach(x => { $('#view-' + x).hidden = x !== v; });
   $$('.tabbar button').forEach(b => b.classList.toggle('on', b.dataset.view === v));
   $('#fab').hidden = v !== 'day';
   $('.topbar').style.display = v === 'day' ? '' : 'none';
   if (v === 'day') render();
   if (v === 'history') renderHistory();
   if (v === 'settings') renderSettings();
+  if (v === 'book') renderBook();
   $('main').scrollTop = 0;
 }
 
@@ -1136,6 +1138,7 @@ function openAdd(pasto = defaultMeal(), presetQuery = '', onPick = null) {
       $$('#results .res', body).forEach(b => {
         b.onclick = () => {
           if (b.dataset.new !== undefined) openNewFood({ nome: q.value.trim() }, meal);
+          else if (b.dataset.newRecipe !== undefined) openRecipe(null, { nome: q.value.trim(), back: saved => openQty(saved, meal) });
           else openQty(byName.get(norm(b.dataset.n)), meal);
         };
       });
@@ -1176,6 +1179,7 @@ function results(query) {
       <div class="meta">${fmt(f.kcal)} kcal per ${fmt(f.qta, f.qta % 1 ? 1 : 0)} ${esc(f.unita)}${f.categoria && f.tipo !== 'ricetta' ? ' · ' + esc(f.categoria) : ''}</div></div>
       <span class="meta">›</span></button>`).join('');
   if (nq) html += `<button class="res" data-new><div class="nm"><div>+ Nuovo alimento “${esc(query.trim())}”</div><div class="meta">Aggiungilo al foglio Alimenti</div></div></button>`;
+  if (nq) html += `<button class="res" data-new-recipe><div class="nm"><div>+ Nuova ricetta “${esc(query.trim())}”</div><div class="meta">Scegli gli ingredienti, i valori li calcola il foglio</div></div></button>`;
   if (!nq && !list.length) html += `<p class="muted center small">Scrivi per cercare tra ${state.foods.length} alimenti e ricette.</p>`;
   return html;
 }
@@ -1210,7 +1214,7 @@ function openQty(food, meal, presetQty = null, entry = null, replace = null, hin
       <input id="passo" type="number" inputmode="decimal" step="any" min="0" placeholder="${fmtQ(defStep)}" value="${food.passo > 0 ? food.passo : ''}">
       <span>${esc(unit)}</span>
       <span class="muted">${food.passo > 0 ? '' : 'predefinito'}</span>
-      ${food.tipo === 'ricetta' ? '' : '<button class="edit-food" id="editFood">✎ Modifica alimento</button>'}
+      <button class="edit-food" id="editFood">✎ Modifica ${food.tipo === 'ricetta' ? 'ricetta' : 'alimento'}</button>
     </div>` : ''}
     <button class="btn" id="ok">${entry ? 'Salva' : replace ? 'Sostituisci' : pick ? 'Aggiungi al template' : 'Aggiungi'}</button>
     ${entry ? '<div style="height:8px"></div><button class="btn danger" id="del">Elimina</button>' : ''}
@@ -1282,10 +1286,9 @@ function openQty(food, meal, presetQty = null, entry = null, replace = null, hin
       ed.onclick = () => {
         commitPasso();
         // dopo il salvataggio torno qui, con l'alimento aggiornato
-        openNewFood({ ...food }, null, {
-          edit: food,
-          back: saved => openQty(saved, meal, qty || presetQty, entry ? (entriesFor(entry.date).find(e => e.id === entry.id) || entry) : null, replace, hint),
-        });
+        const back = saved => openQty(saved, meal, qty || presetQty, entry ? (entriesFor(entry.date).find(e => e.id === entry.id) || entry) : null, replace, hint);
+        if (food.tipo === 'ricetta') openRecipe(food, { back });
+        else openNewFood({ ...food }, null, { edit: food, back });
       };
     }
     input.onkeydown = e => { if (e.key === 'Enter') $('#ok', body).click(); };
@@ -1306,7 +1309,7 @@ function openSwap(entry) {
     const q = $('#q', body);
     const draw = () => {
       $('#results', body).innerHTML = results(q.value);
-      $$('#results .res[data-new]', body).forEach(b => b.remove());
+      $$('#results .res[data-new], #results .res[data-new-recipe]', body).forEach(b => b.remove());
       $$('#results .res', body).forEach(b => {
         b.onclick = () => {
           const food = byName.get(norm(b.dataset.n));
@@ -1458,7 +1461,9 @@ function openNewFood(pre = {}, meal = null, opts = {}) {
         byName = indexFoods(state.foods);
         store.set('foods', state.foods);
         toast(`${saved.nome} aggiunto agli alimenti`);
+        render();
         if (btn.dataset.mode === 'log') openQty(saved, meal);
+        else if (opts.back) opts.back(saved);
         else closeSheet();
       } catch (err) {
         toast(edit && /sconosciuta/i.test(err.message) ? 'Per modificare gli alimenti serve la nuova versione dello script' : err.message);
@@ -1468,6 +1473,256 @@ function openNewFood(pre = {}, meal = null, opts = {}) {
     };
     $$('[data-mode]', body).forEach(btn => { btn.onclick = () => save(btn); });
   });
+}
+
+/**
+ * Nuova ricetta (food = null) o modifica di una esistente: nome, porzioni, passo e ingredienti
+ * (quantità della ricetta intera). I valori per porzione li calcola il foglio; qui c'è un'anteprima.
+ */
+function openRecipe(food, opts = {}) {
+  if (food && !Array.isArray(food.ingredienti)) {
+    toast('Per modificare le ricette serve la nuova versione dello script, poi Aggiorna catalogo');
+    return;
+  }
+  const ingr = food ? food.ingredienti.map(x => ({ ...x })) : [];
+  const defPorz = food ? food.porzioni || 1 : 1;
+  openSheet(`
+    <h2>${food ? 'Modifica ricetta' : 'Nuova ricetta'}</h2>
+    <p class="muted small">Quantità della ricetta intera: i valori per porzione li calcola il foglio.${food ? ' Le voci già nel diario tengono i valori di prima finché non ne cambi la quantità.' : ''}</p>
+    <label class="field">Nome<input id="rc-nome" value="${esc(food ? food.nome : opts.nome || '')}" autocomplete="off"></label>
+    <div class="grid4">
+      <label class="field">Porzioni<input id="rc-porz" type="number" inputmode="decimal" min="0" step="any" value="${defPorz}"></label>
+      <label class="field">Passo − / + (porz.)<input id="rc-passo" type="number" inputmode="decimal" min="0" step="any" placeholder="predefinito" value="${food && food.passo > 0 ? food.passo : ''}"></label>
+    </div>
+    <div class="sec-label">Ingredienti</div>
+    <div id="rc-list"></div>
+    <input class="search" id="rc-q" type="search" placeholder="+ Aggiungi ingrediente: cerca un alimento" autocomplete="off">
+    <div class="results" id="rc-res"></div>
+    <div class="sec-label">Per porzione</div>
+    <div class="preview" id="rc-prev"></div>
+    <button class="btn" id="rc-save">${food ? 'Salva modifiche' : 'Crea ricetta'}</button>
+  `, body => {
+    const porz = () => numIn($('#rc-porz', body).value);
+    const preview = () => {
+      const t = { kcal: 0, p: 0, c: 0, l: 0 };
+      ingr.forEach(x => {
+        const f = byName.get(norm(x.alimento));
+        if (!f || f.tipo === 'ricetta') return; // come nel foglio: un ingrediente mancante vale 0
+        const m = compute(f, x.quantita);
+        t.kcal += m.kcal; t.p += m.p; t.c += m.c; t.l += m.l;
+      });
+      const n = porz() || 1;
+      $('#rc-prev', body).innerHTML = `
+        <div><b>${fmt(t.kcal / n)}</b><span>kcal</span></div>
+        <div><b>${fmt(t.p / n, 1)}</b><span>proteine</span></div>
+        <div><b>${fmt(t.c / n, 1)}</b><span>carbo</span></div>
+        <div><b>${fmt(t.l / n, 1)}</b><span>lipidi</span></div>`;
+    };
+    const drawList = () => {
+      $('#rc-list', body).innerHTML = ingr.map((x, i) => {
+        const f = byName.get(norm(x.alimento));
+        const ok = f && f.tipo !== 'ricetta';
+        return `<div class="entry rc-ing" data-i="${i}">
+          <div class="nm"><div>${esc(x.alimento)}</div>${ok ? '' : '<div class="q st-over">mancante negli Alimenti</div>'}</div>
+          <input class="rc-qty" type="number" inputmode="decimal" min="0" step="any" value="${x.quantita || ''}" aria-label="Quantità di ${esc(x.alimento)}">
+          <span class="rc-u">${esc(ok ? f.unita : '')}</span>
+          <button class="qb del" aria-label="Togli ${esc(x.alimento)}">×</button></div>`;
+      }).join('') || '<p class="muted small">Nessun ingrediente: cercali qui sotto.</p>';
+      $$('.rc-ing', body).forEach(row => {
+        const i = Number(row.dataset.i);
+        const inp = $('.rc-qty', row);
+        inp.oninput = () => { ingr[i].quantita = numIn(inp.value); preview(); };
+        inp.addEventListener('focus', () => setTimeout(() => inp.select(), 0));
+        $('.del', row).onclick = () => { ingr.splice(i, 1); drawList(); };
+      });
+      preview();
+    };
+    const q = $('#rc-q', body);
+    const drawRes = () => {
+      const nq = norm(q.value);
+      const words = nq.split(/\s+/);
+      const list = !nq ? [] : state.foods
+        .filter(f => f.tipo !== 'ricetta' && words.every(w => norm(f.nome).includes(w)))
+        .sort((a, b) => (norm(a.nome).startsWith(nq) ? 0 : 1) - (norm(b.nome).startsWith(nq) ? 0 : 1) || a.nome.localeCompare(b.nome))
+        .slice(0, 8);
+      $('#rc-res', body).innerHTML = list.map(f => `<button class="res" data-n="${esc(f.nome)}">
+        <div class="nm"><div>${esc(f.nome)}</div><div class="meta">${fmt(f.kcal)} kcal per ${fmtQ(f.qta)} ${esc(f.unita)}</div></div>
+        <span class="meta">+</span></button>`).join('');
+      $$('#rc-res .res', body).forEach(b => {
+        b.onclick = () => {
+          const f = byName.get(norm(b.dataset.n));
+          const have = ingr.find(x => norm(x.alimento) === norm(f.nome));
+          if (have) { toast(`${f.nome} è già tra gli ingredienti`); return; }
+          ingr.push({ alimento: f.nome, quantita: f.qta >= 50 ? 100 : f.qta });
+          q.value = '';
+          drawRes();
+          drawList();
+        };
+      });
+    };
+    q.oninput = drawRes;
+    $('#rc-porz', body).oninput = preview;
+    $('#rc-save', body).onclick = async () => {
+      const btn = $('#rc-save', body);
+      const nome = $('#rc-nome', body).value.trim();
+      const items = ingr.filter(x => x.quantita > 0).map(x => ({ alimento: x.alimento, quantita: rq(x.quantita) }));
+      if (!nome) { toast('Manca il nome'); return; }
+      const dup = byName.get(norm(nome));
+      if (dup && !(food && norm(dup.nome) === norm(food.nome))) { toast('Esiste già un alimento o una ricetta con questo nome'); return; }
+      if (!(porz() > 0)) { toast('Le porzioni devono essere più di 0'); return; }
+      if (!items.length) { toast('Aggiungi almeno un ingrediente con una quantità'); return; }
+      if (!configured()) { toast('Collega prima il foglio nelle Impostazioni'); return; }
+      const label = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = 'Salvataggio…';
+      try {
+        const passo = numIn($('#rc-passo', body).value);
+        const data = await apiPost('saveRecipe', {
+          nome: food ? food.nome : '',
+          ricetta: { nome, porzioni: porz(), passo: passo > 0 ? rq(passo) : null, ingredienti: items },
+        });
+        const saved = data.food;
+        if (data.vecchioNome && data.vecchioNome !== saved.nome) renameFoodLocal(data.vecchioNome, saved.nome);
+        const i = food ? state.foods.findIndex(f => norm(f.nome) === norm(data.vecchioNome || food.nome)) : -1;
+        if (i >= 0) state.foods[i] = saved; else state.foods.push(saved);
+        byName = indexFoods(state.foods);
+        store.set('foods', state.foods);
+        toast(`${saved.nome} ${food ? 'aggiornata' : 'creata'}: ${fmt(saved.kcal)} kcal a porzione` + (data.rinominate ? ` (nome cambiato anche in ${data.rinominate} righe del foglio)` : ''));
+        render();
+        if (opts.back) opts.back(saved); else closeSheet();
+      } catch (err) {
+        toast(/sconosciuta/i.test(err.message) ? 'Per modificare le ricette serve la nuova versione dello script' : err.message);
+        btn.disabled = false;
+        btn.textContent = label;
+      }
+    };
+    drawList();
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Ricettario: elenco di alimenti e ricette                            */
+/* ------------------------------------------------------------------ */
+
+let bookCat = '';
+
+function renderBook() {
+  const box = $('#bookList');
+  if (!box) return;
+  const cats = [...new Set(state.foods.filter(f => f.tipo !== 'ricetta').map(f => f.categoria).filter(Boolean))].sort();
+  const all = [['', 'Tutti'], ['__ricette', 'Ricette'], ...cats.map(c => [c, c])];
+  if (!all.some(([k]) => k === bookCat)) bookCat = '';
+  $('#bookCats').innerHTML = all.map(([k, l]) => `<button class="chip${k === bookCat ? ' on' : ''}" data-c="${esc(k)}">${esc(l)}</button>`).join('');
+  $$('#bookCats .chip').forEach(c => { c.onclick = () => { bookCat = c.dataset.c; renderBook(); }; });
+  const words = norm($('#bookQ').value).split(/\s+/).filter(Boolean);
+  const list = state.foods
+    .filter(f => (bookCat === '' || (bookCat === '__ricette' ? f.tipo === 'ricetta' : f.tipo !== 'ricetta' && f.categoria === bookCat))
+      && words.every(w => norm(f.nome).includes(w)))
+    .sort((a, b) => a.nome.localeCompare(b.nome, 'it'));
+  if (!state.foods.length) { box.innerHTML = '<p class="muted small">Il catalogo è vuoto: collega il foglio nelle Impostazioni.</p>'; return; }
+  box.innerHTML = `<p class="muted small book-count">${list.length} ${list.length === 1 ? 'voce' : 'voci'}</p>` + list.map(f => `<button class="li book-item" data-n="${esc(f.nome)}">
+      <div class="nm"><div>${esc(f.nome)} ${f.tipo === 'ricetta' ? '<span class="badge">ricetta</span>' : ''}</div>
+      <div class="meta">${f.tipo === 'ricetta'
+        ? `${fmt(f.kcal)} kcal a porzione · ${(f.ingredienti || []).length} ingredienti · ${fmtQ(f.porzioni || 1)} porz.`
+        : `${fmt(f.kcal)} kcal per ${fmtQ(f.qta)} ${esc(f.unita)}${f.categoria ? ' · ' + esc(f.categoria) : ''}`}</div></div>
+      <span class="meta">›</span></button>`).join('');
+  $$('.book-item', box).forEach(b => { b.onclick = () => openBookItem(byName.get(norm(b.dataset.n))); });
+}
+
+/** Dove è usato un alimento o una ricetta (per avvisare prima di eliminarlo). */
+function usageOf(food) {
+  const k = norm(food.nome);
+  return {
+    ricette: food.tipo === 'ricetta' ? [] : state.foods
+      .filter(f => f.tipo === 'ricetta' && (f.ingredienti || []).some(x => norm(x.alimento) === k)).map(f => f.nome),
+    preferiti: state.preferiti.filter(p => norm(p.alimento) === k).length,
+    template: state.template.filter(t => norm(t.alimento) === k).length,
+  };
+}
+
+/** Scheda di un alimento o di una ricetta nel Ricettario: valori, ingredienti, Modifica, Elimina. */
+function openBookItem(food) {
+  if (!food) return;
+  const rec = food.tipo === 'ricetta';
+  const back = saved => openBookItem(saved);
+  const u = usageOf(food);
+  const used = [
+    u.ricette.length ? `nelle ricette ${u.ricette.map(esc).join(', ')}` : '',
+    u.preferiti ? 'negli abituali' : '',
+    u.template ? 'nel template di inizio giorno' : '',
+  ].filter(Boolean);
+  const ingr = (food.ingredienti || []).map(x => {
+    const f = byName.get(norm(x.alimento));
+    const ok = f && f.tipo !== 'ricetta';
+    return `<div class="li"><span>${esc(x.alimento)}${ok ? '' : ' <span class="st-over small">mancante negli Alimenti</span>'}</span><span>${fmtQ(x.quantita)} ${ok ? esc(f.unita) : ''}</span></div>`;
+  }).join('');
+  openSheet(`
+    <h2>${esc(food.nome)} ${rec ? '<span class="badge">ricetta</span>' : ''}</h2>
+    <p class="muted small">${rec
+      ? `Valori a porzione · la ricetta fa ${fmtQ(food.porzioni || 1)} ${(food.porzioni || 1) === 1 ? 'porzione' : 'porzioni'}`
+      : `Valori per ${fmtQ(food.qta)} ${esc(food.unita)}${food.categoria ? ' · ' + esc(food.categoria) : ''}`}
+      · passo − / + ${fmtQ(stepOf(food))} ${esc(food.unita)}${food.passo > 0 ? '' : ' (predefinito)'}</p>
+    <div class="preview">
+      <div><b>${fmt(food.kcal)}</b><span>kcal</span></div>
+      <div><b>${fmt(food.p, 1)}</b><span>proteine</span></div>
+      <div><b>${fmt(food.c, 1)}</b><span>carbo</span></div>
+      <div><b>${fmt(food.l, 1)}</b><span>lipidi</span></div>
+    </div>
+    ${rec ? `<div class="sec-label">Ingredienti (ricetta intera)</div><div class="list book-ingr">${ingr || '<p class="muted small">Nessun ingrediente.</p>'}</div>` : ''}
+    ${used.length ? `<p class="muted small">Usato ${used.join(', ')}.</p>` : ''}
+    <div id="bookBtns">
+      <button class="btn" id="bkEdit">Modifica</button>
+      <div style="height:8px"></div>
+      <button class="btn danger" id="bkDel">Elimina</button>
+    </div>
+    <div id="bookConfirm" hidden>
+      <p class="confirm-text"><b>Eliminare ${esc(food.nome)}?</b><br>${rec
+        ? 'Spariscono la ricetta e i suoi ingredienti dal foglio.'
+        : u.ricette.length ? `È un ingrediente di ${u.ricette.map(esc).join(', ')}: nelle ricette resterà segnato come mancante e non conterà più nei valori.` : 'Sparisce dalla scheda Alimenti.'}
+        ${u.preferiti || u.template ? ' Viene tolto anche dagli abituali e dal template.' : ''} Le voci già nel diario restano.</p>
+      <div class="row-btns">
+        <button class="btn ghost" id="bkNo">Annulla</button>
+        <button class="btn danger" id="bkYes">Sì, elimina</button>
+      </div>
+    </div>
+  `, body => {
+    $('#bkEdit', body).onclick = () => (rec ? openRecipe(food, { back }) : openNewFood({ ...food }, null, { edit: food, back }));
+    $('#bkDel', body).onclick = () => { $('#bookBtns', body).hidden = true; $('#bookConfirm', body).hidden = false; };
+    $('#bkNo', body).onclick = () => { $('#bookBtns', body).hidden = false; $('#bookConfirm', body).hidden = true; };
+    $('#bkYes', body).onclick = async () => {
+      const btn = $('#bkYes', body);
+      if (!configured()) { toast('Collega prima il foglio nelle Impostazioni'); return; }
+      btn.disabled = true;
+      btn.textContent = 'Elimino…';
+      try {
+        await apiPost('deleteFood', { nome: food.nome });
+        removeFoodLocal(food.nome);
+        toast(`${food.nome} eliminat${rec ? 'a' : 'o'}`);
+        closeSheet();
+        render();
+      } catch (err) {
+        toast(/sconosciuta/i.test(err.message) ? 'Per eliminare serve la nuova versione dello script' : err.message);
+        btn.disabled = false;
+        btn.textContent = 'Sì, elimina';
+      }
+    };
+  });
+}
+
+/** Dopo un'eliminazione: toglie l'alimento dal catalogo, dagli abituali, dal template e dai recenti del telefono. */
+function removeFoodLocal(nome) {
+  const k = norm(nome);
+  state.foods = state.foods.filter(f => norm(f.nome) !== k);
+  byName = indexFoods(state.foods);
+  state.preferiti = state.preferiti.filter(p => norm(p.alimento) !== k);
+  state.template = state.template.filter(t => norm(t.alimento) !== k);
+  state.recent = state.recent.filter(n => norm(n) !== k);
+  state.outbox = state.outbox.filter(o => !(o.type === 'passo' && norm(o.nome) === k));
+  store.set('foods', state.foods);
+  store.set('preferiti', state.preferiti);
+  store.set('template', state.template);
+  store.set('recent', state.recent);
+  saveOutbox();
 }
 
 /** Dopo una rinomina: aggiorna il nome in tutto ciò che il telefono tiene in memoria. */
@@ -1576,6 +1831,9 @@ function bind() {
   $('#backdrop').onclick = () => closeSheet();
   window.addEventListener('popstate', () => closeSheet(true));
   $$('.tabbar button').forEach(b => { b.onclick = () => switchView(b.dataset.view); });
+  $('#bookQ').oninput = () => renderBook();
+  $('#bookNewFood').onclick = () => openNewFood({ nome: $('#bookQ').value.trim() }, null, { back: saved => openBookItem(saved) });
+  $('#bookNewRecipe').onclick = () => openRecipe(null, { nome: $('#bookQ').value.trim(), back: saved => openBookItem(saved) });
   $$('#histRange button').forEach(b => {
     b.onclick = () => {
       state.histDays = Number(b.dataset.days);

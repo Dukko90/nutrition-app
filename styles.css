@@ -234,6 +234,25 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 .qty-row .unit { font-size: 16px; color: var(--muted); min-width: 40px; }
 .step { width: 48px; height: 48px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); font-size: 22px; }
 .step-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); margin: -4px 0 14px; }
+.rc-ing { padding: 8px 4px; }
+.rc-ing .rc-qty {
+  width: 80px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg);
+  color: var(--text); font-size: 16px; text-align: center;
+}
+.rc-ing .rc-u { min-width: 28px; color: var(--muted); font-size: 13px; }
+#rc-q { margin-top: 8px; }
+/* Ricettario */
+#view-book .search { margin-top: 10px; }
+.book-cats { margin-top: 10px; flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; }
+.book-cats .chip { flex-shrink: 0; }
+.book-count { margin: 0 0 6px; }
+.list .li.book-item { width: 100%; align-items: center; gap: 10px; border: 0; border-bottom: 1px solid var(--line); text-align: left; color: var(--text); font: inherit; }
+.list .li.book-item .nm { flex: 1; min-width: 0; }
+.list .li.book-item .nm div:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.list .li .meta { color: var(--muted); font-size: 12px; }
+.book-ingr { margin-bottom: 12px; }
+.book-ingr .li { font-size: 14px; }
+.confirm-text { font-size: 14px; line-height: 1.45; margin: 4px 0 12px; }
 .step-row .edit-food {
   margin-left: auto; border: 0; background: var(--accent-soft); color: var(--accent); border-radius: 999px;
   padding: 4px 10px; font-size: 13px; font-weight: 600;
@@ -385,7 +404,8 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 .meal .entry:nth-child(even of .entry),
 .tpl-list .entry:nth-child(even of .entry),
 .results .res:nth-child(even of .res),
-.list .li:nth-child(even of .li) { background-color: var(--zebra); }
+.list .li:nth-child(even of .li),
+#rc-list .entry:nth-child(even of .entry) { background-color: var(--zebra); }
 
 /* Dettagli stile GitHub */
 .chip { background: var(--chip-bg); }
@@ -397,6 +417,6 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 .tabbar button.on { color: var(--text); }
 .tabbar button.on .ti { color: var(--accent); }
 .entry .qb { color: var(--text); background: var(--chip-bg); }
-.search:focus, .field input:focus, .goals input:focus, .qty-row input:focus, .step-row input:focus {
+.search:focus, .field input:focus, .goals input:focus, .qty-row input:focus, .step-row input:focus, .rc-ing .rc-qty:focus {
   outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent);
 }

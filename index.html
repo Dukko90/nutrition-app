@@ -56,6 +56,20 @@
       <div class="card list" id="histMonths" hidden></div>
     </section>
 
+    <!-- RICETTARIO -->
+    <section class="view" id="view-book" hidden>
+      <div class="card">
+        <h2>Ricettario</h2>
+        <div class="row-btns">
+          <button class="btn ghost" id="bookNewFood">+ Alimento</button>
+          <button class="btn ghost" id="bookNewRecipe">+ Ricetta</button>
+        </div>
+        <input class="search" id="bookQ" type="search" placeholder="Cerca alimento o ricetta" autocomplete="off">
+        <div class="chips book-cats" id="bookCats"></div>
+      </div>
+      <div class="card list" id="bookList"></div>
+    </section>
+
     <!-- IMPOSTAZIONI -->
     <section class="view" id="view-settings" hidden>
       <div class="card">
@@ -115,6 +129,7 @@
   <nav class="tabbar">
     <button data-view="day" class="on"><span class="ti">&#9673;</span>Oggi</button>
     <button data-view="history"><span class="ti">&#9636;</span>Storico</button>
+    <button data-view="book"><span class="ti">&#9776;</span>Ricettario</button>
     <button data-view="settings"><span class="ti">&#9881;</span>Impostazioni</button>
   </nav>
 

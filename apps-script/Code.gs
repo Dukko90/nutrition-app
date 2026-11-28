@@ -14,6 +14,7 @@ const SH = {
   IMPOSTAZIONI: 'Impostazioni',
   MESI: 'Mesi',         // un riepilogo per ogni mese condensato
   ARCHIVIO: 'Archivio', // le righe del Diario dei mesi condensati
+  INGREDIENTI: 'Ingredienti', // A ricetta, B ingrediente, C quantità; D:J calcolate da ARRAYFORMULA
 };
 const DIARIO_COLS = 14; // A:N (N = ordine nel pasto)
 const TPL_COL = 10;     // Impostazioni J:L = template di inizio giorno (pasto, alimento, quantità), dalla riga 4
@@ -126,6 +127,10 @@ function handle_(req) {
         return json_({ ok: true, template: withLock_(() => setTemplate_(req.items || [])) });
       case 'updateFood':
         return json_(Object.assign({ ok: true }, withLock_(() => updateFood_(req.nome, req.food || {}))));
+      case 'saveRecipe':
+        return json_(Object.assign({ ok: true }, withLock_(() => saveRecipe_(req.nome, req.ricetta || {}))));
+      case 'deleteFood':
+        return json_(Object.assign({ ok: true }, withLock_(() => deleteFood_(req.nome))));
       case 'setPasso':
         return json_({ ok: true, food: withLock_(() => setPasso_(req.nome, req.passo)) });
       default:
@@ -274,6 +279,9 @@ function bootstrap_() {
       .filter(r => r[0] && r[1])
       .map(r => ({ pasto: String(r[0]).trim(), alimento: String(r[1]).trim(), quantita: num_(r[2]) || null }))
     : [];
+  // ingredienti di ogni ricetta, per il pannello "Modifica ricetta" dell'app
+  const ingr = ingredienti_();
+  cat.foods.forEach(f => { if (f.tipo === 'ricetta') f.ingredienti = ingr[key_(f.nome)] || []; });
   return {
     foods: cat.foods,
     pasti: pasti,
@@ -902,12 +910,16 @@ function updateFood_(nome, f) {
   return { food: catalog_().byName[key_(nuovo)], vecchioNome: cur.nome, rinominate: rinominate };
 }
 
-/** Sostituisce il nome di un alimento ovunque sia citato per nome. Restituisce quante celle ha cambiato. */
-function rinomina_(vecchio, nuovo) {
+/**
+ * Sostituisce il nome di un alimento (o di una ricetta) ovunque sia citato per nome.
+ * Restituisce quante celle ha cambiato. Gli ingredienti (Ingredienti B) solo per gli alimenti.
+ */
+function rinomina_(vecchio, nuovo, ricetta) {
   const dove = [
-    [SH.DIARIO, 4, 2], [SH.ARCHIVIO, 4, 2], ['Ingredienti', 2, 2],
+    [SH.DIARIO, 4, 2], [SH.ARCHIVIO, 4, 2],
     [SH.IMPOSTAZIONI, 7, 4], [SH.IMPOSTAZIONI, TPL_COL + 1, 4], // preferiti (G) e template (K)
   ];
+  if (!ricetta) dove.push([SH.INGREDIENTI, 2, 2]);
   let n = 0;
   dove.forEach(([name, col, from]) => {
     const s = ss_().getSheetByName(name);
@@ -916,6 +928,172 @@ function rinomina_(vecchio, nuovo) {
       .createTextFinder(vecchio).matchEntireCell(true).replaceAllWith(nuovo);
   });
   return n;
+}
+
+/* ------------------------------------------------------------------ */
+/* Ricette                                                             */
+/* ------------------------------------------------------------------ */
+
+/** Ingredienti per ricetta: { chiave ricetta: [{ alimento, quantita }] } (Ingredienti A:C). */
+function ingredienti_() {
+  const out = {};
+  const s = ss_().getSheetByName(SH.INGREDIENTI);
+  if (!s || s.getLastRow() < 2) return out;
+  s.getRange(2, 1, s.getLastRow() - 1, 3).getValues().forEach(r => {
+    const k = key_(r[0]);
+    const alimento = String(r[1] || '').trim();
+    if (!k || !alimento) return;
+    (out[k] = out[k] || []).push({ alimento: alimento, quantita: num_(r[2]) });
+  });
+  return out;
+}
+
+/**
+ * Crea o modifica una ricetta.
+ * nome: la ricetta da modificare (vuoto = nuova ricetta).
+ * r: { nome, porzioni, passo, ingredienti: [{ alimento, quantita }] } (quantità della ricetta intera).
+ * Scrive solo Ricette A, B, J e Ingredienti A:C: le colonne calcolate (ARRAYFORMULA) restano intatte.
+ * Se cambia il nome lo aggiorna anche in Diario, Archivio, preferiti e template.
+ */
+function saveRecipe_(nome, r) {
+  const cat = catalog_();
+  const nuova = !key_(nome);
+  const cur = nuova ? null : cat.byName[key_(nome)];
+  if (!nuova && (!cur || cur.tipo !== 'ricetta')) throw new Error('"' + nome + '" non è tra le Ricette');
+  const nuovo = String(r.nome === undefined ? (cur ? cur.nome : '') : r.nome).trim();
+  if (!nuovo) throw new Error('Nome mancante');
+  if ((nuova || key_(nuovo) !== key_(cur.nome)) && cat.byName[key_(nuovo)]) {
+    throw new Error('Esiste già un alimento o una ricetta chiamata "' + nuovo + '"');
+  }
+  const porzioni = r.porzioni === undefined ? (cur ? cur.porzioni : 1) : num_(r.porzioni);
+  if (!(porzioni > 0)) throw new Error('Le porzioni devono essere più di 0');
+  const ingr = (r.ingredienti || [])
+    .map(x => ({ alimento: String((x && x.alimento) || '').trim(), quantita: num_(x && x.quantita) }))
+    .filter(x => x.alimento && x.quantita > 0);
+  if (r.ingredienti !== undefined && !ingr.length) throw new Error('La ricetta deve avere almeno un ingrediente');
+
+  // Ricette: riga esistente o nuova in fondo
+  const rs = sheet_(SH.RICETTE);
+  const colA = rs.getLastRow() > 1 ? rs.getRange(2, 1, rs.getLastRow() - 1, 1).getValues() : [];
+  let row = 0;
+  let lastFull = 1;
+  colA.forEach((x, i) => {
+    if (String(x[0]).trim()) lastFull = i + 2;
+    if (!row && cur && key_(x[0]) === key_(cur.nome)) row = i + 2;
+  });
+  if (!row) { row = lastFull + 1; ensureRows_(rs, row); }
+  rs.getRange(row, 1, 1, 2).setValues([[nuovo, porzioni]]);
+  if (r.passo !== undefined) {
+    const v = passo_(r.passo);
+    if (v || rs.getMaxColumns() >= PASSO_COL.Ricette) rs.getRange(row, colonnaPasso_(rs)).setValue(v === null ? '' : v);
+  }
+
+  // Ingredienti: tolgo le righe della ricetta e metto le nuove al loro posto (o in fondo)
+  const is = sheet_(SH.INGREDIENTI);
+  const n0 = Math.max(is.getLastRow() - 1, 0);
+  const old = n0 ? is.getRange(2, 1, n0, 3).getValues() : [];
+  const kOld = cur ? key_(cur.nome) : null;
+  if (r.ingredienti !== undefined || (cur && nuovo !== cur.nome)) {
+    const mine = r.ingredienti !== undefined
+      ? ingr.map(x => [nuovo, x.alimento, x.quantita])
+      : old.filter(x => key_(x[0]) === kOld).map(x => [nuovo, x[1], x[2]]);
+    const rows = [];
+    let placed = false;
+    old.forEach(x => {
+      if (kOld && key_(x[0]) === kOld) {
+        if (!placed) { mine.forEach(m => rows.push(m)); placed = true; }
+        return;
+      }
+      if (String(x[0]).trim() || String(x[1]).trim()) rows.push(x);
+    });
+    if (!placed) mine.forEach(m => rows.push(m));
+    ensureRows_(is, rows.length + 1);
+    if (n0) is.getRange(2, 1, n0, 3).clearContent();
+    if (rows.length) is.getRange(2, 1, rows.length, 3).setValues(rows);
+  }
+
+  const rinominate = cur && nuovo !== cur.nome ? rinomina_(cur.nome, nuovo, true) : 0;
+  SpreadsheetApp.flush();
+  const food = catalog_().byName[key_(nuovo)];
+  food.ingredienti = ingredienti_()[key_(nuovo)] || [];
+  return { food: food, vecchioNome: cur ? cur.nome : null, rinominate: rinominate };
+}
+
+/**
+ * Elimina un alimento o una ricetta.
+ * Alimento: toglie la riga da Alimenti; nelle ricette che lo usano l'ingrediente resta e appare "mancante".
+ * Ricetta: toglie la riga da Ricette (senza cancellare righe, per non perdere le ARRAYFORMULA della riga 2)
+ * e i suoi ingredienti. In entrambi i casi lo toglie da preferiti e template; le voci del Diario restano.
+ */
+function deleteFood_(nome) {
+  const cat = catalog_();
+  const f = cat.byName[key_(nome)];
+  if (!f) throw new Error('"' + nome + '" non è negli Alimenti né nelle Ricette');
+  const k = key_(f.nome);
+  const ingr = ingredienti_();
+  let ricette = [];
+  if (f.tipo === 'ricetta') {
+    const rs = sheet_(SH.RICETTE);
+    const n = rs.getLastRow() - 1;
+    const hasJ = rs.getMaxColumns() >= PASSO_COL.Ricette;
+    const ab = rs.getRange(2, 1, n, 2).getValues();
+    const j = hasJ ? rs.getRange(2, PASSO_COL.Ricette, n, 1).getValues() : null;
+    const keep = [];
+    const keepJ = [];
+    ab.forEach((r, i) => {
+      if (key_(r[0]) === k || (!String(r[0]).trim() && !String(r[1]).trim())) return;
+      keep.push(r);
+      if (j) keepJ.push(j[i]);
+    });
+    rs.getRange(2, 1, n, 2).clearContent();
+    if (j) rs.getRange(2, PASSO_COL.Ricette, n, 1).clearContent();
+    if (keep.length) {
+      rs.getRange(2, 1, keep.length, 2).setValues(keep);
+      if (j) rs.getRange(2, PASSO_COL.Ricette, keep.length, 1).setValues(keepJ);
+    }
+    const is = sheet_(SH.INGREDIENTI);
+    const m = is.getLastRow() - 1;
+    if (m > 0) {
+      const rows = is.getRange(2, 1, m, 3).getValues()
+        .filter(r => key_(r[0]) !== k && (String(r[0]).trim() || String(r[1]).trim()));
+      is.getRange(2, 1, m, 3).clearContent();
+      if (rows.length) is.getRange(2, 1, rows.length, 3).setValues(rows);
+    }
+  } else {
+    const s = sheet_(SH.ALIMENTI);
+    const colA = s.getRange(2, 1, s.getLastRow() - 1, 1).getValues();
+    let row = 0;
+    for (let i = 0; i < colA.length; i++) if (key_(colA[i][0]) === k) { row = i + 2; break; }
+    if (!row) throw new Error('"' + nome + '" non è negli Alimenti');
+    s.deleteRow(row);
+    ricette = cat.foods.filter(x => x.tipo === 'ricetta' && (ingr[key_(x.nome)] || []).some(y => key_(y.alimento) === k))
+      .map(x => x.nome);
+  }
+  const imp = togliDaImpostazioni_(k);
+  SpreadsheetApp.flush();
+  return { nome: f.nome, tipo: f.tipo, ricette: ricette, preferiti: imp.preferiti, template: imp.template };
+}
+
+/** Toglie un nome (chiave) da preferiti (F:H) e template (J:L). Restituisce quante righe ha tolto. */
+function togliDaImpostazioni_(k) {
+  const imp = sheet_(SH.IMPOSTAZIONI);
+  let nPref = 0;
+  const last = imp.getLastRow();
+  if (last >= 4) {
+    const pref = imp.getRange(4, 6, last - 3, 3).getValues();
+    const keep = pref.filter(r => {
+      if (key_(r[1]) === k) { nPref++; return false; }
+      return String(r[0]).trim() || String(r[1]).trim() || String(r[2]).trim();
+    });
+    if (nPref) {
+      imp.getRange(4, 6, last - 3, 3).clearContent();
+      if (keep.length) imp.getRange(4, 6, keep.length, 3).setValues(keep);
+    }
+  }
+  const tpl = template_(imp);
+  const rest = tpl.filter(t => key_(t.alimento) !== k);
+  if (rest.length !== tpl.length) setTemplate_(rest);
+  return { preferiti: nPref, template: tpl.length - rest.length };
 }
 
 /** Crea la colonna Passo se manca (fogli senza la colonna K in Alimenti o J in Ricette). */
