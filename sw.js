@@ -1,6 +1,6 @@
 // Service worker: tiene in cache i file dell'app per l'uso offline.
 // Le chiamate allo script Google non passano di qui (altra origine).
-const VERSION = 'np-v35';
+const VERSION = 'np-v36';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -24,8 +24,11 @@ self.addEventListener('fetch', e => {
     // invece di riusare per 10 minuti la copia nella cache HTTP di GitHub Pages
     fetch(e.request, { cache: 'no-cache' })
       .then(res => {
-        const copy = res.clone();
-        caches.open(VERSION).then(c => c.put(e.request, copy));
+        // in cache solo le risposte buone: una pagina d'errore non deve sostituire la copia offline
+        if (res.ok) {
+          const copy = res.clone();
+          caches.open(VERSION).then(c => c.put(e.request, copy));
+        }
         return res;
       })
       .catch(() => caches.match(e.request, { ignoreSearch: true }).then(r => r || caches.match('index.html')))

@@ -24,7 +24,7 @@ index.html, app.js, sw.js                    apps-script/Code.gs          Nutrit
 | Archivio | Le righe del Diario dei mesi condensati, con le stesse colonne (si crea da sola) |
 | Impostazioni | Obiettivi giornalieri come minimo e/o massimo (celle gialle: solo minimo = quota da superare, solo massimo = tetto, entrambi = intervallo), elenco pasti, alimenti abituali per pasto, template di inizio giorno (colonne J:L: pasto, alimento, quantità abituale), giorni stimati segnati a mano (colonne N:O: data, sì/no) |
 
-Per aggiungere una ricetta: scrivi gli ingredienti in **Ingredienti** (con il nome della ricetta nella colonna A) e una riga con nome e porzioni in **Ricette**. I valori si calcolano da soli e l'app la vede al prossimo "Aggiorna catalogo".
+Per aggiungere una ricetta: dall'app (**Ricettario → + Ricetta**), oppure a mano scrivendo gli ingredienti in **Ingredienti** (con il nome della ricetta nella colonna A) e una riga con nome e porzioni in **Ricette**. I valori si calcolano da soli; una ricetta scritta a mano l'app la vede al prossimo "Aggiorna catalogo".
 
 ## Installazione (una volta sola)
 
@@ -59,16 +59,16 @@ Repo → **Settings → Pages** → *Source*: **Deploy from a branch**, branch `
 - Gli **abituali** del pasto (da Impostazioni nel foglio) compaiono come scorciatoie, insieme agli alimenti recenti.
 - Ogni giorno il diario parte con le voci del **template di inizio giorno**, a quantità 0 e su sfondo rigato. Il primo **+** registra la quantità abituale (o un passo, se il template non ne ha una), poi **− / +** vanno a passi come sulle altre voci; toccando il nome scegli la quantità ("abituale" ripropone quella del template). Nel foglio finisce soltanto ciò che registri.
 - Il template si modifica in **Impostazioni → Template di inizio giorno**: **+ Aggiungi** cerca un alimento, − / + cambiano la quantità abituale, × toglie una voce (con Annulla), **Copia da oggi** lo sostituisce con il diario del giorno mostrato. Si salva nel foglio (Impostazioni, colonne J:L), dove puoi anche modificarlo a mano.
-- **↻ ieri** su un pasto copia in un colpo le voci dello stesso pasto del giorno prima, con le stesse quantità.
+- **↻ ieri** su un pasto copia in un colpo le voci dello stesso pasto del giorno prima, con le stesse quantità (il giorno prima viene riletto dal foglio al momento; senza rete usa la copia sul telefono).
 - **Tieni premuta una voce** e trascinala per cambiarne la posizione nel pasto, oppure lasciala in un altro pasto. L'ordine viene salvato nella colonna Ordine del Diario. Anche le voci vuote del template si trascinano, anche in un altro pasto: la loro posizione resta sul telefono per la giornata (nel foglio non c'è nessuna riga) e il + le registra in quel punto.
-- I pulsanti **− / +** su ogni voce cambiano la quantità senza aprirla (10 g/ml alla volta, 1 per le unità, oppure il **passo** dell'alimento). Il passo si imposta nella colonna **Passo** di Alimenti o Ricette, oppure dall'app: tocca il nome di una voce e cambia il campo **Passo − / +** in fondo al foglio quantità (vuoto = predefinito). Dallo stesso foglio quantità, **✎ Modifica alimento** apre la scheda dell'alimento (nome, quantità di riferimento, unità, valori, categoria, passo). Se cambi il nome, lo script lo aggiorna anche in Ingredienti, preferiti, template, Diario e Archivio. Le voci già registrate tengono i loro valori finché non ne cambi la quantità; le ricette si modificano nel foglio. Una voce che arriva a 0 (con − o scrivendo 0 nel dettaglio) esce dal diario e dal foglio: se l'alimento è nel template di quel pasto torna voce vuota nello stesso punto, altrimenti sparisce (con Annulla). Si può eliminare anche dal dettaglio con **Elimina**.
+- I pulsanti **− / +** su ogni voce cambiano la quantità senza aprirla (10 g/ml alla volta, 1 per le unità, oppure il **passo** dell'alimento). Il passo si imposta nella colonna **Passo** di Alimenti o Ricette, oppure dall'app: tocca il nome di una voce e cambia il campo **Passo − / +** in fondo al foglio quantità (vuoto = predefinito). Dallo stesso foglio quantità, **✎ Modifica alimento** apre la scheda dell'alimento (nome, quantità di riferimento, unità, valori, categoria, passo). Se cambi il nome, lo script lo aggiorna anche in Ingredienti, preferiti, template, Diario e Archivio. Le voci già registrate tengono i loro valori finché non ne cambi la quantità (se nel frattempo l'alimento ha cambiato unità, la voce si ricalcola in proporzione ai suoi valori); per le ricette il pulsante è **✎ Modifica ricetta**. Una voce che arriva a 0 (con − o scrivendo 0 nel dettaglio) esce dal diario e dal foglio: se l'alimento è nel template di quel pasto torna voce vuota nello stesso punto, altrimenti sparisce (con Annulla). Si può eliminare anche dal dettaglio con **Elimina**.
 - La sezione **Ricettario** elenca alimenti e ricette, con ricerca e filtro per categoria (o solo le ricette). Tocca una voce per vederne valori, ingredienti e dove è usata; da lì **Modifica** ed **Elimina**. **+ Alimento** e **+ Ricetta** ne creano di nuovi; nel modulo alimento (nuovo o in modifica) **▥ Codice a barre** compila i valori da Open Food Facts, lasciando il nome scritto, e **↺ Valori di prima** li annulla (anche dalla ricerca dell'aggiunta: "+ Nuova ricetta").
 - Una ricetta si modifica dall'app scegliendo nome, porzioni, passo e ingredienti (quantità della ricetta intera): lo script scrive solo Ricette A, B, J e Ingredienti A:C, e i valori per porzione restano calcolati dalle formule del foglio. Rinominando una ricetta il nome cambia anche in Diario, Archivio, abituali e template.
 - Eliminando un alimento sparisce da Alimenti, dagli abituali e dal template; nelle ricette che lo usano resta come ingrediente "mancante" (vale 0). Eliminando una ricetta spariscono la sua riga in Ricette e i suoi ingredienti. Le voci già nel diario restano sempre.
 - Tocca una voce per cambiarne quantità o pasto, o per eliminarla (c'è "Annulla"). Con la matita **✎ cambia** accanto al nome lo sostituisci con un altro, mantenendo giorno, pasto e ora.
 - **Ricettario → + Alimento** aggiunge un alimento al foglio senza metterlo nel diario; dalla ricerca di Aggiungi puoi scegliere tra "Salva e basta" e "Salva e aggiungi".
 - **▥** nella ricerca apre il lettore di codici a barre: i valori arrivano da Open Food Facts e vanno controllati con l'etichetta prima di salvare. La lettura con la fotocamera funziona solo su Chrome (Firefox non ha l'API BarcodeDetector): su Firefox si scrive il codice EAN a mano.
-- Il pallino in alto a destra: verde = sincronizzato, giallo = modifiche in coda, rosso = offline.
+- Il pallino in alto a destra: verde = sincronizzato, giallo = modifiche in coda, rosso = offline. Se lo script risponde con un errore passeggero (token non valido, foglio occupato, pagina d'errore di Google) le modifiche restano in coda e ripartono da sole; si scartano solo quelle che lo script rifiuta davvero (per esempio una voce che non esiste più).
 
 ## Pasti liberi e giorni stimati
 
@@ -95,7 +95,9 @@ Dopo aver modificato `Code.gs`: **Esegui il deployment → Gestisci deployment �
 
 ## Sicurezza
 
-- Il token sta solo nelle proprietà dello script e nel telefono, mai nel repo. Per cambiarlo esegui `resetToken()` e aggiorna il token nell'app.
+- Il token sta solo nelle proprietà dello script e nel telefono, mai nel repo. Per cambiarlo esegui `resetToken()` e aggiorna il token nell'app (nel frattempo le modifiche restano in coda sul telefono).
+- L'app manda tutte le richieste in POST, letture comprese: il token viaggia nel corpo della richiesta e non compare mai in un indirizzo.
+- Lo script scrive i testi (nomi, pasti, unità) in modo che il foglio non li scambi mai per formule, anche se arrivano da Open Food Facts; un nome non può cominciare con `=`, `+` o `@`.
 - Il repo è pubblico ma contiene solo codice: nessun dato del foglio.
 
 ## Sviluppo

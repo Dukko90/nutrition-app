@@ -20,7 +20,7 @@
   --chip-bg: #f6f8fa;
   --zebra: #f6f8fa;          /* righe alterne */
   --meal-head: #eaeef2;      /* intestazione dei pasti */
-  --stripe: #ddf4ff;         /* righe rigate (voci a 0) */
+  --stripe: #ddf4ff;         /* righe rigate (voci vuote del template) */
   --badge-bg: #fff8c5; --badge-fg: #7d4e00;
   --est: #d4a72c;             /* giorni stimati (ambra) */
   --toast-bg: #24292f; --toast-fg: #ffffff; --toast-act: #54aeff;
@@ -115,7 +115,7 @@ main {
 main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 
 .card {
-  background: var(--card); border-radius: var(--radius); box-shadow: var(--shadow);
+  background: var(--card); border-radius: var(--radius); border: 1px solid var(--line);
   padding: 16px; margin-bottom: 12px;
 }
 .card h2 { margin: 0 0 12px; font-size: 16px; color: var(--accent); }
@@ -136,30 +136,32 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 .macros { flex: 1; display: grid; gap: 10px; }
 .macro .mrow { display: flex; justify-content: space-between; font-size: 13px; }
 .macro .mrow b { font-weight: 600; }
-.macro .bar { height: 8px; border-radius: 4px; background: var(--accent-soft); overflow: hidden; margin-top: 4px; }
+.macro .bar { position: relative; height: 8px; border-radius: 4px; background: var(--accent-soft); overflow: hidden; margin-top: 4px; }
 .macro .bar i { display: block; height: 100%; border-radius: 4px; width: 0; transition: width .5s ease; }
 
 /* Meals */
 .meal { padding: 0; overflow: hidden; }
+/* intestazione a fascia, per distinguere bene un pasto dall'altro */
 .meal-head {
   display: flex; align-items: center; gap: 8px; padding: 12px 14px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--line); background: var(--meal-head);
 }
-.meal-head h3 { margin: 0; font-size: 15px; flex: 1; }
+.meal-head h3 { margin: 0; font-size: 16px; font-weight: 700; flex: 1; }
 .meal-head .kc { color: var(--muted); font-size: 13px; }
 .meal-head .mini {
-  border: 0; background: var(--accent-soft); color: var(--accent); border-radius: 999px;
+  border: 1px solid var(--line); background: var(--chip-bg); color: var(--text); border-radius: 999px;
   padding: 4px 10px; font-size: 13px; font-weight: 600;
 }
 .entry {
   display: flex; align-items: center; gap: 10px; padding: 10px 14px; width: 100%;
   border: 0; background: transparent; text-align: left; border-bottom: 1px solid var(--line);
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
 }
 .entry:last-child { border-bottom: 0; }
 .entry .nm { flex: 1; min-width: 0; }
 .entry .nm div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .entry .q { color: var(--muted); font-size: 12px; }
-.entry .k { font-weight: 600; font-variant-numeric: tabular-nums; }
+.entry .k { font-weight: 600; font-variant-numeric: tabular-nums; min-width: 40px; text-align: right; }
 .entry.pending .k::after { content: " •"; color: var(--warn); }
 .meal-empty { padding: 10px 14px; color: var(--muted); font-size: 13px; }
 .empty-hint { text-align: center; color: var(--muted); }
@@ -182,7 +184,8 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 }
 .tabbar .ti { font-size: 20px; line-height: 1.1; }
 .tabbar .ti-svg { display: block; width: 22px; height: 22px; margin: 0 auto; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
-.tabbar button.on { color: var(--accent); font-weight: 600; }
+.tabbar button.on { color: var(--text); font-weight: 600; }
+.tabbar button.on .ti { color: var(--accent); }
 
 /* Bottom sheet */
 .sheet-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 40; }
@@ -207,7 +210,7 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 .chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 10px; scrollbar-width: none; }
 .chips::-webkit-scrollbar { display: none; }
 .chip {
-  flex: none; border: 1px solid var(--line); background: var(--card); border-radius: 999px;
+  flex: none; border: 1px solid var(--line); background: var(--chip-bg); border-radius: 999px;
   padding: 6px 12px; font-size: 13px; white-space: nowrap;
 }
 .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -217,7 +220,6 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
   width: 100%; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line);
   background: var(--bg); font-size: 16px; outline: none;
 }
-.search:focus { border-color: var(--accent); }
 .results { margin-top: 8px; }
 .res {
   display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 8px;
@@ -229,7 +231,7 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
   font-size: 10px; text-transform: uppercase; letter-spacing: .04em; padding: 2px 6px; border-radius: 6px;
   background: var(--badge-bg); color: var(--badge-fg); font-weight: 700;
 }
-.sec-label { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 12px 0 4px; }
+.sec-label { font-size: 12px; text-transform: uppercase; letter-spacing: .02em; color: var(--muted); margin: 12px 0 4px; }
 
 .qty-row { display: flex; align-items: center; gap: 10px; margin: 8px 0 12px; }
 .qty-row input {
@@ -248,8 +250,7 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 #rc-q { margin-top: 8px; }
 /* Ricettario */
 #view-book .search { margin-top: 10px; }
-.book-cats { margin-top: 10px; flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; }
-.book-cats .chip { flex-shrink: 0; }
+.book-cats { margin-top: 10px; padding-bottom: 2px; }
 .book-count { margin: 0 0 6px; }
 .list .li.book-item { width: 100%; align-items: center; gap: 10px; border: 0; border-bottom: 1px solid var(--line); text-align: left; color: var(--text); font: inherit; }
 .list .li.book-item .nm { flex: 1; min-width: 0; }
@@ -260,15 +261,14 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 .confirm-text { font-size: 14px; line-height: 1.45; margin: 4px 0 12px; }
 .sheet-head { display: flex; align-items: center; gap: 8px; }
 .sheet-head h2 { flex: 1; }
-.sheet-head .edit-food { margin-left: auto; flex-shrink: 0; }
 .scan-note {
   display: flex; align-items: center; gap: 8px; margin: 0 0 12px; padding: 8px 10px; border-radius: 8px;
   background: var(--badge-bg); color: var(--badge-fg); font-size: 12px;
 }
 .scan-note span { flex: 1; }
-.scan-note .edit-food { flex-shrink: 0; }
-.step-row .edit-food, .sheet-head .edit-food, .scan-note .edit-food {
-  margin-left: auto; border: 0; background: var(--accent-soft); color: var(--accent); border-radius: 999px;
+/* pulsantini a pillola: Modifica alimento, Codice a barre, Valori di prima, ✎ cambia */
+.edit-food, .swap-hint {
+  margin-left: auto; flex-shrink: 0; border: 0; background: var(--accent-soft); color: var(--accent); border-radius: 999px;
   padding: 4px 10px; font-size: 13px; font-weight: 600;
 }
 .step-row input {
@@ -284,7 +284,7 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
   border: 1px solid rgba(31, 35, 40, .15); background: var(--primary); color: var(--primary-fg); border-radius: 8px; padding: 12px 16px;
   font-weight: 600; width: 100%;
 }
-.btn.ghost { background: var(--accent-soft); color: var(--accent); }
+.btn.ghost { background: var(--chip-bg); color: var(--text); border: 1px solid var(--line); }
 .btn.danger { background: transparent; color: var(--danger); border: 1px solid var(--danger); }
 .row-btns { display: flex; gap: 8px; }
 .row-btns .btn { flex: 1; }
@@ -343,24 +343,14 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 .vk main > section { padding-bottom: calc(96px + var(--kb, 0px)); }
 
 /* Titolo nella modifica di una voce: si cambia alimento solo con la matita */
-.title-btn {
-  display: flex; align-items: center; gap: 8px; width: 100%; margin: 4px 0 12px; padding: 0;
-  text-align: left; font-size: 18px; font-weight: 700;
-}
-.swap-hint {
-  margin-left: auto; border: 0; flex-shrink: 0; font-size: 13px; font-weight: 600; color: var(--accent);
-  background: var(--accent-soft); border-radius: 999px; padding: 4px 10px;
-}
+.title-btn { display: flex; align-items: center; gap: 8px; margin: 4px 0 12px; font-size: 18px; font-weight: 700; }
 
-/* Righe modello (alimenti di ieri a quantità 0) */
-/* anche le voci vere a quantità 0 hanno lo stesso aspetto rigato */
+/* Voci vuote del template: righe rigate. .zero = eventuali vecchie voci a 0 rimaste nel foglio */
 .entry.ghost .nm div:first-child, .entry.zero .nm div:first-child { color: var(--muted); }
 .entry.ghost .k, .entry.zero .k { color: var(--muted); font-weight: 400; }
 .entry.ghost, .entry.zero { background-image: repeating-linear-gradient(135deg, transparent 0 10px, var(--stripe) 10px 11px); }
 .entry.ghost .qv, .entry.zero .qv { color: var(--muted); }
 .entry .qb:disabled { opacity: .35; }
-.entry.flash { animation: flash .9s ease-out; }
-@keyframes flash { from { background: var(--accent-soft); } to { background: transparent; } }
 
 /* Obiettivi a intervallo */
 .ring-fg.ok { stroke: var(--success); }
@@ -369,11 +359,10 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 .st-over { color: var(--danger); }
 .st-ok { color: var(--success); }
 .ring-sub.st-under, .ring-sub.st-over, .ring-sub.st-ok { font-weight: 600; }
-.macro .bar { position: relative; }
 .macro .bar u { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--text); opacity: .45; border-radius: 1px; }
 .macro .mst { font-size: 11px; margin-top: 2px; text-align: right; font-weight: 600; }
 .goals { display: grid; grid-template-columns: 1fr 90px 90px; gap: 8px 8px; align-items: center; margin-bottom: 12px; }
-.goals .gh { font-size: 12px; color: var(--muted); text-align: center; }
+.goals .gh { font-size: 12px; color: var(--muted); text-align: center; letter-spacing: .02em; }
 .goals .gl { font-size: 14px; }
 .goals input { width: 100%; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); font-size: 16px; text-align: center; color: var(--text); }
 .chart .bar.over { fill: var(--danger); }
@@ -381,7 +370,6 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 .chart .goal-band { fill: var(--accent-soft); }
 
 /* Trascinamento delle voci (anche tra pasti) */
-.entry { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .entry.dragging {
   z-index: 30; background: var(--card); border-radius: 12px; pointer-events: none;
   box-shadow: var(--lift); transform: scale(1.03);
@@ -397,13 +385,12 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 .entry .qctl { display: flex; align-items: center; gap: 2px; flex: none; }
 .entry .qb {
   width: 32px; height: 32px; border-radius: 10px; border: 1px solid var(--line);
-  background: var(--card); color: var(--accent); font-size: 18px; line-height: 1; padding: 0;
+  background: var(--chip-bg); color: var(--text); font-size: 18px; line-height: 1; padding: 0;
   touch-action: manipulation;
 }
 .entry .qb:active { background: var(--accent-soft); }
 .entry .qv { min-width: 54px; text-align: center; font-variant-numeric: tabular-nums; font-size: 14px; }
 .entry .qv small { color: var(--muted); font-size: 11px; margin-left: 2px; }
-.entry .k { min-width: 40px; text-align: right; }
 .entry[role=button] { cursor: pointer; }
 
 /* Template di inizio giorno (Impostazioni) */
@@ -428,21 +415,9 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 .list .li:nth-child(even of .li),
 #rc-list .entry:nth-child(even of .entry) { background-color: var(--zebra); }
 
-/* Pasti più distinti: più spazio tra i riquadri e intestazione a fascia */
+/* Pasti più distinti: più spazio tra i riquadri */
 #meals .meal { margin-bottom: 18px; }
-.meal-head { background: var(--meal-head); }
-.meal-head h3 { font-size: 16px; font-weight: 700; }
 
-/* Dettagli stile GitHub */
-.chip { background: var(--chip-bg); }
-.btn.ghost { background: var(--chip-bg); color: var(--text); border: 1px solid var(--line); }
-.meal-head .mini { background: var(--chip-bg); color: var(--text); border: 1px solid var(--line); }
-.chip.fav { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
-.sec-label, .goals .gh { letter-spacing: .02em; }
-.card { border: 1px solid var(--line); box-shadow: none; }
-.tabbar button.on { color: var(--text); }
-.tabbar button.on .ti { color: var(--accent); }
-.entry .qb { color: var(--text); background: var(--chip-bg); }
 .search:focus, .field input:focus, .goals input:focus, .qty-row input:focus, .step-row input:focus, .rc-ing .rc-qty:focus {
   outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent);
 }

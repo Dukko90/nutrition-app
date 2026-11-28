@@ -18,7 +18,7 @@ const SH = {
 };
 const DIARIO_COLS = 14; // A:N (N = ordine nel pasto)
 const TPL_COL = 10;     // Impostazioni J:L = template di inizio giorno (pasto, alimento, quantità), dalla riga 4
-// Colonna "Passo" (passo dei pulsanti − / + nell'app; vuota = 10 per g/ml, 1 altrimenti)
+// Colonna "Passo" (passo dei pulsanti − / + nell'app; vuota = 10 per g/ml, 100 per kcal, 1 altrimenti)
 const PASSO_COL = { Alimenti: 11, Ricette: 10 }; // Alimenti K, Ricette J
 const TZ = 'Europe/Rome';
 // Giorni stimati: un giorno è "stimato" se contiene una voce di categoria Stime (quantità > 0),
@@ -143,7 +143,8 @@ function handle_(req) {
         throw new Error('Azione sconosciuta: ' + req.action);
     }
   } catch (err) {
-    return json_({ ok: false, error: String((err && err.message) || err) });
+    // retry: errore passeggero (token, foglio occupato): l'app tiene l'operazione in coda e riprova
+    return json_({ ok: false, error: String((err && err.message) || err), retry: Boolean(err && err.retry) });
   }
 }
 
@@ -167,13 +168,24 @@ function json_(obj) {
 
 function checkToken_(token) {
   const expected = PropertiesService.getScriptProperties().getProperty('TOKEN');
-  if (!expected) throw new Error('Token non configurato: esegui setup() nell\'editor Apps Script');
-  if (!token || String(token) !== expected) throw new Error('Token non valido');
+  if (!expected) throw retry_('Token non configurato: esegui setup() nell\'editor Apps Script');
+  if (!token || String(token) !== expected) throw retry_('Token non valido');
+}
+
+/** Errore passeggero: l'app non scarta l'operazione, la riprova più tardi. */
+function retry_(msg) {
+  const err = new Error(msg);
+  err.retry = true;
+  return err;
 }
 
 function withLock_(fn) {
   const lock = LockService.getScriptLock();
-  lock.waitLock(20000);
+  try {
+    lock.waitLock(20000);
+  } catch (err) {
+    throw retry_('Foglio occupato da un\'altra operazione: riprovo più tardi');
+  }
   try {
     return fn();
   } finally {
@@ -194,6 +206,24 @@ function round2_(n) {
 
 function key_(name) {
   return String(name || '').trim().toLowerCase();
+}
+
+/**
+ * Testo da scrivere in una cella: se comincia con = + - @ il foglio lo leggerebbe come formula
+ * (per esempio un nome preso da Open Food Facts), quindi lo forzo a testo con l'apostrofo,
+ * che non fa parte del valore e non si vede.
+ */
+function txt_(v) {
+  const s = String(v === null || v === undefined ? '' : v).trim();
+  return /^[=+\-@]/.test(s) ? "'" + s : s;
+}
+
+/** Nome di un alimento o di una ricetta: obbligatorio e mai scambiabile per una formula. */
+function nome_(v) {
+  const s = String(v === null || v === undefined ? '' : v).trim();
+  if (!s) throw new Error('Nome mancante');
+  if (/^[=+@]/.test(s)) throw new Error('Il nome non può cominciare con ' + s.charAt(0));
+  return s;
 }
 
 function fmtDate_(d) {
@@ -398,7 +428,7 @@ function setTemplate_(items) {
   const imp = sheet_(SH.IMPOSTAZIONI);
   const rows = items
     .filter(it => it && String(it.pasto || '').trim() && String(it.alimento || '').trim())
-    .map(it => [String(it.pasto).trim(), String(it.alimento).trim(), num_(it.quantita) > 0 ? num_(it.quantita) : '']);
+    .map(it => [txt_(it.pasto), txt_(it.alimento), num_(it.quantita) > 0 ? num_(it.quantita) : '']);
   if (imp.getMaxColumns() < TPL_COL + 2) {
     imp.insertColumnsAfter(imp.getMaxColumns(), TPL_COL + 2 - imp.getMaxColumns());
   }
@@ -437,10 +467,12 @@ function rowToEntry_(r) {
 
 function day_(date) {
   parseDate_(date);
-  const found = diarioRows_().rows.filter(r => r[3] && cellDate_(r[0]) === date);
-  // un giorno di un mese già condensato sta nell'Archivio (caso raro: lettura completa)
-  if (!found.length && mesiRows_().byKey[date.slice(0, 7)]) {
-    return archivioRows_().rows.filter(r => r[3] && cellDate_(r[0]) === date).map(rowToEntry_);
+  const of = rows => rows.filter(r => r[3] && cellDate_(r[0]) === date);
+  const found = of(diarioRows_().rows);
+  // un giorno di un mese già condensato sta nell'Archivio (caso raro: lettura completa),
+  // più le voci aggiunte dopo la condensazione, che restano nel Diario fino alla prossima
+  if (mesiRows_().byKey[date.slice(0, 7)]) {
+    return senzaDoppioni_(found, of(archivioRows_().rows)).map(rowToEntry_);
   }
   return found.map(rowToEntry_);
 }
@@ -520,14 +552,18 @@ function history_(days, end) {
 function add_(entries) {
   if (!entries.length) return [];
   const cat = catalog_();
-  const d = diarioRows_();
+  const sheet = sheet_(SH.DIARIO);
+  const last = sheet.getLastRow();
   const existing = {};
-  d.rows.forEach(r => { if (r[12]) existing[String(r[12])] = true; });
+  // per riconoscere i ritentativi basta la colonna ID
+  if (last > 1) sheet.getRange(2, 13, last - 1, 1).getValues().forEach(r => { if (r[0]) existing[String(r[0])] = true; });
   const rows = [];
   const result = [];
   entries.forEach(e => {
     const id = String(e.id || Utilities.getUuid());
-    const food = cat.byName[key_(e.alimento)];
+    let food = cat.byName[key_(e.alimento)];
+    // copia di una voce registrata quando l'alimento aveva un'altra unità: tengo i valori della voce
+    if (food && e.unita && String(e.unita).trim() !== food.unita && e.kcal !== undefined) food = null;
     let m;
     if (food) {
       m = compute_(food, e.quantita);
@@ -545,13 +581,13 @@ function add_(entries) {
     result.push(entry);
     if (existing[id]) return; // già salvato (ritentativo dalla coda offline)
     existing[id] = true;
-    rows.push([parseDate_(entry.date), entry.ora, entry.pasto, entry.alimento, entry.quantita, entry.unita,
-      entry.kcal, entry.p, entry.c, entry.l, entry.ins, entry.sat, id, entry.ordine === null ? '' : entry.ordine]);
+    rows.push([parseDate_(entry.date), txt_(entry.ora), txt_(entry.pasto), txt_(entry.alimento), entry.quantita, txt_(entry.unita),
+      entry.kcal, entry.p, entry.c, entry.l, entry.ins, entry.sat, txt_(id), entry.ordine === null ? '' : entry.ordine]);
   });
   if (rows.length) {
-    const start = d.sheet.getLastRow() + 1;
-    ensureRows_(d.sheet, start + rows.length - 1);
-    d.sheet.getRange(start, 1, rows.length, DIARIO_COLS).setValues(rows);
+    const start = last + 1;
+    ensureRows_(sheet, start + rows.length - 1);
+    sheet.getRange(start, 1, rows.length, DIARIO_COLS).setValues(rows);
   }
   return result;
 }
@@ -563,28 +599,33 @@ function ensureRows_(sheet, lastNeeded) {
   sheet.insertRowsAfter(max - 1, lastNeeded - max + 100);
 }
 
-function findRow_(d, id) {
+/**
+ * Cerca una voce per ID nella colonna M di una scheda (Diario o Archivio) senza leggerla tutta.
+ * Restituisce { sheet, rowNum, row } oppure null.
+ */
+function trovaPerId_(s, id) {
+  if (!s || s.getLastRow() < 2) return null;
+  const cell = s.getRange(2, 13, s.getLastRow() - 1, 1).createTextFinder(String(id)).matchEntireCell(true).findNext();
+  if (!cell) return null;
+  const rowNum = cell.getRow();
+  return { sheet: s, rowNum: rowNum, row: s.getRange(rowNum, 1, 1, DIARIO_COLS).getValues()[0] };
+}
+
+/** La voce con questo ID: prima nel Diario, poi nell'Archivio (archiviata = true). */
+function trovaVoce_(id) {
   if (!id) throw new Error('ID mancante');
-  for (let i = 0; i < d.rows.length; i++) {
-    if (String(d.rows[i][12]) === String(id)) return i + 2;
-  }
-  return -1;
+  const d = trovaPerId_(sheet_(SH.DIARIO), id);
+  if (d) return d;
+  const a = trovaPerId_(archivio_(false), id);
+  if (a) a.archiviata = true;
+  return a;
 }
 
 function update_(req) {
-  const d = diarioRows_();
-  let rowNum = findRow_(d, req.id);
-  let sheet = d.sheet;
-  let r;
-  let archiviata = false;
-  if (rowNum >= 0) {
-    r = d.rows[rowNum - 2];
-  } else {
-    const a = trovaInArchivio_(req.id);
-    if (!a) throw new Error('Voce non trovata');
-    sheet = a.sheet; rowNum = a.rowNum; r = a.row; archiviata = true;
-  }
-  if (req.pasto) r[2] = req.pasto;
+  const v = trovaVoce_(req.id);
+  if (!v) throw new Error('Voce non trovata');
+  const sheet = v.sheet, rowNum = v.rowNum, r = v.row, archiviata = Boolean(v.archiviata);
+  if (req.pasto) r[2] = txt_(req.pasto);
   if (req.quantita !== undefined) {
     let food = catalog_().byName[key_(r[3])];
     // se nel frattempo l'alimento ha cambiato unità, la voce si ricalcola in proporzione
@@ -601,11 +642,11 @@ function update_(req) {
     }
     r[4] = newQ; r[6] = m.kcal; r[7] = m.p; r[8] = m.c; r[9] = m.l; r[10] = m.ins; r[11] = m.sat;
   }
-  sheet.getRange(rowNum, 3, 1, 10).setValues([r.slice(2, 12)]);
-  if (req.ordine !== undefined) {
-    r[13] = req.ordine === null || req.ordine === '' ? '' : num_(req.ordine);
-    sheet.getRange(rowNum, 14).setValue(r[13]);
-  }
+  if (req.ordine !== undefined) r[13] = req.ordine === null || req.ordine === '' ? '' : num_(req.ordine);
+  // pasto, alimento... ordine (C:N) in una sola scrittura; l'ordine solo se è stato mandato
+  const n = req.ordine !== undefined ? 12 : 10;
+  // pasto, alimento e unità sono testo: riscritti con txt_ non diventano mai formule
+  sheet.getRange(rowNum, 3, 1, n).setValues([r.slice(2, 2 + n).map((v, i) => (i === 0 || i === 1 || i === 3 ? txt_(v) : v))]);
   if (archiviata) ricalcolaMese_(rowMonth_(r));
   return rowToEntry_(r);
 }
@@ -626,8 +667,9 @@ function reorder_(items) {
   // voci di un giorno archiviato (caso raro)
   if (n < Object.keys(want).length) {
     const ids = Object.keys(want).filter(id => !d.rows.some(r => String(r[12]) === id));
+    const arch = archivio_(false);
     ids.forEach(id => {
-      const a = trovaInArchivio_(id);
+      const a = trovaPerId_(arch, id);
       if (a) { a.sheet.getRange(a.rowNum, 14).setValue(want[id]); n++; }
     });
   }
@@ -635,16 +677,10 @@ function reorder_(items) {
 }
 
 function delete_(id) {
-  const d = diarioRows_();
-  const rowNum = findRow_(d, id);
-  if (rowNum >= 0) {
-    d.sheet.deleteRow(rowNum);
-    return true;
-  }
-  const a = trovaInArchivio_(id);
-  if (!a) return false; // già eliminata
-  a.sheet.deleteRow(a.rowNum);
-  ricalcolaMese_(rowMonth_(a.row));
+  const v = trovaVoce_(id);
+  if (!v) return false; // già eliminata
+  v.sheet.deleteRow(v.rowNum);
+  if (v.archiviata) ricalcolaMese_(rowMonth_(v.row));
   return true;
 }
 
@@ -870,16 +906,6 @@ function archivioDal_(from) {
   return out.filter(r => cellDate_(r[0]) >= from);
 }
 
-/** Cerca una voce nell'Archivio per ID senza leggere tutta la scheda. */
-function trovaInArchivio_(id) {
-  const s = archivio_(false);
-  if (!s || !id || s.getLastRow() < 2) return null;
-  const cell = s.getRange(2, 13, s.getLastRow() - 1, 1).createTextFinder(String(id)).matchEntireCell(true).findNext();
-  if (!cell) return null;
-  const rowNum = cell.getRow();
-  return { sheet: s, rowNum: rowNum, row: s.getRange(rowNum, 1, 1, DIARIO_COLS).getValues()[0] };
-}
-
 /** Ricalcola la riga di un mese già condensato (dopo una modifica a una voce archiviata). */
 function ricalcolaMese_(k) {
   const mesi = mesiRows_();
@@ -983,16 +1009,15 @@ function condensaSeServe_(now) {
 /* ------------------------------------------------------------------ */
 
 function addFood_(f) {
-  const nome = String(f.nome || '').trim();
-  if (!nome) throw new Error('Nome mancante');
+  const nome = nome_(f.nome);
   const cat = catalog_();
   if (cat.byName[key_(nome)]) throw new Error('Esiste già un alimento chiamato "' + nome + '"');
   const qta = num_(f.qta) || 100;
   const l = num_(f.l);
   const sat = num_(f.sat);
-  const row = [nome, qta, String(f.unita || 'g'), num_(f.kcal), num_(f.p), num_(f.c), l,
+  const row = [nome, qta, String(f.unita || 'g').trim(), num_(f.kcal), num_(f.p), num_(f.c), l,
     f.ins !== undefined && f.ins !== '' ? num_(f.ins) : round2_(Math.max(l - sat, 0)), sat,
-    String(f.categoria || '')];
+    String(f.categoria || '').trim()];
   const s = sheet_(SH.ALIMENTI);
   let target = s.getLastRow() + 1;
   // l'ultima riga "piena" della colonna A (il filtro e le bande arrivano più in basso)
@@ -1001,7 +1026,7 @@ function addFood_(f) {
     if (String(colA[i][0]).trim()) { target = i + 3; break; }
   }
   ensureRows_(s, target);
-  s.getRange(target, 1, 1, 10).setValues([row]);
+  s.getRange(target, 1, 1, 10).setValues([row.map((v, i) => ([0, 2, 9].indexOf(i) >= 0 ? txt_(v) : v))]);
   const passo = passo_(f.passo);
   if (passo) {
     colonnaPasso_(s);
@@ -1012,7 +1037,7 @@ function addFood_(f) {
 }
 
 /**
- * Modifica un alimento della scheda Alimenti (le ricette si modificano nel foglio).
+ * Modifica un alimento della scheda Alimenti (le ricette passano da saveRecipe_).
  * f: { nome, qta, unita, kcal, p, c, l, sat, ins, categoria, passo }; i campi assenti restano come sono.
  * Se cambia il nome, aggiorna anche Ingredienti, preferiti, template, Diario e Archivio.
  * Le voci già nel Diario tengono i valori salvati.
@@ -1023,9 +1048,8 @@ function updateFood_(nome, f) {
   const cat = catalog_();
   const cur = cat.byName[k];
   if (!cur) throw new Error('"' + nome + '" non è negli Alimenti');
-  if (cur.tipo === 'ricetta') throw new Error('Le ricette si modificano nel foglio (Ricette e Ingredienti)');
-  const nuovo = f.nome === undefined ? cur.nome : String(f.nome).trim();
-  if (!nuovo) throw new Error('Nome mancante');
+  if (cur.tipo === 'ricetta') throw new Error('Le ricette si modificano con "Modifica ricetta"');
+  const nuovo = f.nome === undefined ? cur.nome : nome_(f.nome);
   if (key_(nuovo) !== k && cat.byName[key_(nuovo)]) throw new Error('Esiste già un alimento chiamato "' + nuovo + '"');
 
   const s = sheet_(SH.ALIMENTI);
@@ -1038,12 +1062,12 @@ function updateFood_(nome, f) {
   const val = (key, i) => (has(key) ? num_(f[key]) : num_(old[i]));
   const l = val('l', 6);
   const sat = val('sat', 8);
-  s.getRange(rowNum, 1, 1, 7).setValues([[nuovo, val('qta', 1) || 100, has('unita') ? String(f.unita).trim() : String(old[2] || 'g'),
+  s.getRange(rowNum, 1, 1, 7).setValues([[nuovo, val('qta', 1) || 100, txt_(has('unita') ? f.unita : old[2] || 'g'),
     val('kcal', 3), val('p', 4), val('c', 5), l]]);
   // Insaturi: se la cella ha una formula (=G-I) la lascio, si aggiorna da sola
   const ins = s.getRange(rowNum, 8);
   if (!ins.getFormula()) ins.setValue(has('ins') ? num_(f.ins) : round2_(Math.max(l - sat, 0)));
-  s.getRange(rowNum, 9, 1, 2).setValues([[sat, f.categoria === undefined ? old[9] : String(f.categoria || '')]]);
+  s.getRange(rowNum, 9, 1, 2).setValues([[sat, txt_(f.categoria === undefined ? old[9] : f.categoria)]]);
   if (f.passo !== undefined) {
     const v = passo_(f.passo);
     if (v || s.getMaxColumns() >= PASSO_COL.Alimenti) s.getRange(rowNum, colonnaPasso_(s)).setValue(v === null ? '' : v);
@@ -1103,8 +1127,7 @@ function saveRecipe_(nome, r) {
   const nuova = !key_(nome);
   const cur = nuova ? null : cat.byName[key_(nome)];
   if (!nuova && (!cur || cur.tipo !== 'ricetta')) throw new Error('"' + nome + '" non è tra le Ricette');
-  const nuovo = String(r.nome === undefined ? (cur ? cur.nome : '') : r.nome).trim();
-  if (!nuovo) throw new Error('Nome mancante');
+  const nuovo = nome_(r.nome === undefined ? (cur ? cur.nome : '') : r.nome);
   if ((nuova || key_(nuovo) !== key_(cur.nome)) && cat.byName[key_(nuovo)]) {
     throw new Error('Esiste già un alimento o una ricetta chiamata "' + nuovo + '"');
   }
@@ -1138,8 +1161,8 @@ function saveRecipe_(nome, r) {
   const kOld = cur ? key_(cur.nome) : null;
   if (r.ingredienti !== undefined || (cur && nuovo !== cur.nome)) {
     const mine = r.ingredienti !== undefined
-      ? ingr.map(x => [nuovo, x.alimento, x.quantita])
-      : old.filter(x => key_(x[0]) === kOld).map(x => [nuovo, x[1], x[2]]);
+      ? ingr.map(x => [nuovo, txt_(x.alimento), x.quantita])
+      : old.filter(x => key_(x[0]) === kOld).map(x => [nuovo, txt_(x[1]), x[2]]);
     const rows = [];
     let placed = false;
     old.forEach(x => {
@@ -1147,7 +1170,8 @@ function saveRecipe_(nome, r) {
         if (!placed) { mine.forEach(m => rows.push(m)); placed = true; }
         return;
       }
-      if (String(x[0]).trim() || String(x[1]).trim()) rows.push(x);
+      // righe delle altre ricette riscritte uguali (txt_: un nome con = resta testo)
+      if (String(x[0]).trim() || String(x[1]).trim()) rows.push([txt_(x[0]), txt_(x[1]), x[2]]);
     });
     if (!placed) mine.forEach(m => rows.push(m));
     ensureRows_(is, rows.length + 1);
@@ -1185,7 +1209,7 @@ function deleteFood_(nome) {
     const keepJ = [];
     ab.forEach((r, i) => {
       if (key_(r[0]) === k || (!String(r[0]).trim() && !String(r[1]).trim())) return;
-      keep.push(r);
+      keep.push([txt_(r[0]), r[1]]);
       if (j) keepJ.push(j[i]);
     });
     rs.getRange(2, 1, n, 2).clearContent();
@@ -1198,7 +1222,8 @@ function deleteFood_(nome) {
     const m = is.getLastRow() - 1;
     if (m > 0) {
       const rows = is.getRange(2, 1, m, 3).getValues()
-        .filter(r => key_(r[0]) !== k && (String(r[0]).trim() || String(r[1]).trim()));
+        .filter(r => key_(r[0]) !== k && (String(r[0]).trim() || String(r[1]).trim()))
+        .map(r => [txt_(r[0]), txt_(r[1]), r[2]]);
       is.getRange(2, 1, m, 3).clearContent();
       if (rows.length) is.getRange(2, 1, rows.length, 3).setValues(rows);
     }
@@ -1230,7 +1255,7 @@ function togliDaImpostazioni_(k) {
     });
     if (nPref) {
       imp.getRange(4, 6, last - 3, 3).clearContent();
-      if (keep.length) imp.getRange(4, 6, keep.length, 3).setValues(keep);
+      if (keep.length) imp.getRange(4, 6, keep.length, 3).setValues(keep.map(r => [txt_(r[0]), txt_(r[1]), r[2]]));
     }
   }
   const tpl = template_(imp);

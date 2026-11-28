@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-11-28.23';
+const APP_VERSION = '2026-11-28.24';
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
 const state = {
@@ -76,6 +76,7 @@ const state = {
   view: 'day',
   histDays: 14,
   syncing: false,
+  inflight: null,                       // operazione della coda in invio in questo momento
 };
 let byName = indexFoods(state.foods);
 
@@ -125,12 +126,47 @@ function prettyDate(s) {
   if (s === addDays(t, 1)) return 'Domani';
   return parseDate(s).toLocaleDateString('it-IT', { weekday: 'short', day: 'numeric', month: 'short' });
 }
+/** I quattro riquadri kcal / proteine / carbo / lipidi (anteprime e schede). */
+function previewHtml(m) {
+  return `<div><b>${fmt(m.kcal)}</b><span>kcal</span></div>
+    <div><b>${fmt(m.p, 1)}</b><span>proteine</span></div>
+    <div><b>${fmt(m.c, 1)}</b><span>carbo</span></div>
+    <div><b>${fmt(m.l, 1)}</b><span>lipidi</span></div>`;
+}
+/** Chip dei pasti, con quello scelto acceso. */
+function mealChipsHtml(sel) {
+  return `<div class="chips" id="mealChips">${state.pasti.map(p => `<button class="chip${p === sel ? ' on' : ''}" data-p="${esc(p)}">${esc(p)}</button>`).join('')}</div>`;
+}
+/** Le parole cercate sono tutte nel nome (accenti e maiuscole non contano). */
+function matchesAll(nome, words) {
+  const n = norm(nome);
+  return words.every(w => n.includes(w));
+}
 function compute(food, qty) {
   const f = (Number(qty) || 0) / (food.qta || 1);
   return {
     kcal: food.kcal * f, p: food.p * f, c: food.c * f, l: food.l * f,
     ins: (food.ins || 0) * f, sat: (food.sat || 0) * f,
   };
+}
+/** Alimento del catalogo di una voce, solo se ha ancora la stessa unità (altrimenti i valori si scalano dalla voce). */
+function foodOf(entry) {
+  const f = byName.get(norm(entry.alimento));
+  return f && (!entry.unita || f.unita === entry.unita) ? f : null;
+}
+/** Valori di una voce per una nuova quantità: dall'alimento, o in proporzione ai valori della voce. */
+function entryValues(entry, qty) {
+  const food = foodOf(entry);
+  if (food) return roundAll(compute(food, qty));
+  const f = entry.quantita ? Number(qty) / entry.quantita : 0;
+  return roundAll({ kcal: entry.kcal * f, p: entry.p * f, c: entry.c * f, l: entry.l * f, ins: (entry.ins || 0) * f, sat: (entry.sat || 0) * f });
+}
+function roundAll(m) {
+  return { kcal: r1(m.kcal), p: r1(m.p), c: r1(m.c), l: r1(m.l), ins: r1(m.ins), sat: r1(m.sat) };
+}
+function pushRecent(nome) {
+  state.recent = [nome, ...state.recent.filter(n => n !== nome)].slice(0, 15);
+  store.set('recent', state.recent);
 }
 function sum(entries) {
   return entries.reduce((a, e) => ({
@@ -201,13 +237,8 @@ function toast(msg, action) {
 
 function configured() { return Boolean(state.cfg.url && state.cfg.token); }
 
-async function apiGet(action, params = {}) {
-  const qs = new URLSearchParams({ action, token: state.cfg.token, ...params });
-  const res = await fetch(`${state.cfg.url}?${qs}`, { method: 'GET', redirect: 'follow' });
-  return parse(res);
-}
-
-async function apiPost(action, body = {}) {
+/** Chiamata allo script. Sempre in POST, anche per le letture: così il token non finisce mai in un URL. */
+async function api(action, body = {}) {
   const res = await fetch(state.cfg.url, {
     method: 'POST',
     redirect: 'follow',
@@ -217,14 +248,30 @@ async function apiPost(action, body = {}) {
   return parse(res);
 }
 
-class ServerError extends Error {}
+/**
+ * Errore restituito dallo script. retry = errore passeggero (token, foglio occupato):
+ * l'operazione resta in coda invece di essere scartata.
+ */
+class ServerError extends Error {
+  constructor(msg, retry = false) { super(msg); this.retry = retry; }
+}
 
 async function parse(res) {
   if (!res.ok) throw new Error('HTTP ' + res.status);
   let data;
-  try { data = await res.json(); } catch { throw new ServerError('Risposta non valida dallo script (URL corretto?)'); }
-  if (!data.ok) throw new ServerError(data.error || 'Errore sconosciuto');
+  // pagina non JSON (quota, login Google, URL sbagliato): errore passeggero, la coda non si svuota
+  try { data = await res.json(); } catch { throw new Error('Risposta non valida dallo script (URL corretto?)'); }
+  if (!data.ok) {
+    const msg = data.error || 'Errore sconosciuto';
+    // gli script pubblicati prima di "retry" non lo mandano: riconosco i casi dal messaggio
+    throw new ServerError(msg, data.retry ?? /token|lock|occupato|scheda mancante/i.test(msg));
+  }
   return data;
+}
+
+/** Testo d'errore per l'utente; se lo script non conosce l'azione, serve pubblicarne la versione nuova. */
+function errText(err, what) {
+  return /sconosciuta/i.test(err.message) ? `${what}: serve la nuova versione dello script` : err.message;
 }
 
 /* ------------------------------------------------------------------ */
@@ -233,36 +280,39 @@ async function parse(res) {
 
 function saveOutbox() { store.set('outbox', state.outbox); updateSyncDot(); }
 
+/** Un'operazione in coda che si può ancora fondere o togliere (non quella in invio). */
+function free(o) { return o !== state.inflight; }
+
 function queue(op) {
-  // Accorpa le operazioni sulla stessa voce ancora in coda,
-  // ma non quella già in invio (la prima, durante la sincronizzazione).
-  const start = state.syncing ? 1 : 0;
+  // Accorpa le operazioni sulla stessa voce ancora in coda, ma non quella già in invio.
   if (op.type === 'template') {
     // conta solo l'ultima versione del template
-    state.outbox = state.outbox.filter((o, k) => k < start || o.type !== 'template');
+    state.outbox = state.outbox.filter(o => !free(o) || o.type !== 'template');
   }
   if (op.type === 'stima') {
     // conta solo l'ultima scelta per lo stesso giorno
-    state.outbox = state.outbox.filter((o, k) => k < start || o.type !== 'stima' || o.date !== op.date);
+    state.outbox = state.outbox.filter(o => !free(o) || o.type !== 'stima' || o.date !== op.date);
   }
   if (op.type === 'passo') {
     // conta solo l'ultimo passo scelto per lo stesso alimento
-    state.outbox = state.outbox.filter((o, k) => k < start || o.type !== 'passo' || norm(o.nome) !== norm(op.nome));
+    state.outbox = state.outbox.filter(o => !free(o) || o.type !== 'passo' || norm(o.nome) !== norm(op.nome));
   }
   if (op.type === 'delete') {
-    const i = state.outbox.findIndex((o, k) => k >= start && o.type === 'add' && o.entry.id === op.id);
-    if (i >= 0) {
-      state.outbox.splice(i, 1);
-      state.outbox = state.outbox.filter(o => !(o.type === 'update' && o.id === op.id));
+    // gli aggiornamenti ancora in coda di una voce che sparisce non servono più
+    state.outbox = state.outbox.filter(o => !free(o) || !(o.type === 'update' && o.id === op.id));
+    const add = state.outbox.find(o => free(o) && o.type === 'add' && o.entry.id === op.id);
+    if (add) {
+      // mai arrivata al foglio: basta toglierla dalla coda
+      state.outbox = state.outbox.filter(o => o !== add);
       saveOutbox();
       return;
     }
   }
   if (op.type === 'update') {
-    const add = state.outbox.slice(start).find(o => o.type === 'add' && o.entry.id === op.id);
+    const add = state.outbox.find(o => free(o) && o.type === 'add' && o.entry.id === op.id);
     if (add) { Object.assign(add.entry, op.patch, op.local || {}); saveOutbox(); return; }
     // un altro aggiornamento della stessa voce ancora in coda (non quello in invio): lo unisco
-    const prev = state.outbox.slice(start).find(o => o.type === 'update' && o.id === op.id);
+    const prev = state.outbox.find(o => free(o) && o.type === 'update' && o.id === op.id);
     if (prev) {
       Object.assign(prev.patch, op.patch);
       prev.local = Object.assign(prev.local || {}, op.local || {});
@@ -278,55 +328,58 @@ async function flush() {
   if (state.syncing || !configured() || !state.outbox.length || !navigator.onLine) { updateSyncDot(); return; }
   state.syncing = true;
   updateSyncDot();
+  // tolgo l'operazione per identità: nel frattempo la coda può essere cambiata
+  const done = op => { state.outbox = state.outbox.filter(o => o !== op); saveOutbox(); };
   try {
     while (state.outbox.length) {
       const op = state.outbox[0];
+      state.inflight = op;
       try {
         if (op.type === 'add') {
-          const data = await apiPost('add', { entries: [op.entry] });
+          const data = await api('add', { entries: [op.entry] });
           replaceEntry(op.entry.date, data.entries[0]);
         } else if (op.type === 'update') {
-          const data = await apiPost('update', { id: op.id, ...op.patch });
+          const data = await api('update', { id: op.id, ...op.patch });
           replaceEntry(data.entry.date, data.entry);
         } else if (op.type === 'reorder') {
-          await apiPost('reorder', { items: op.items });
+          await api('reorder', { items: op.items });
           // la risposta di un aggiornamento precedente può aver riportato l'ordine vecchio
           const byId = new Map(op.items.map(it => [it.id, it.ordine]));
           for (const d of Object.keys(state.days)) for (const e of state.days[d]) if (byId.has(e.id)) e.ordine = byId.get(e.id);
+          dayChanged(op.date);
           store.set('days', state.days);
         } else if (op.type === 'template') {
-          await apiPost('setTemplate', { items: op.items });
-          store.set('tplSynced', true);
+          await api('setTemplate', { items: op.items });
         } else if (op.type === 'passo') {
-          await apiPost('setPasso', { nome: op.nome, passo: op.passo });
+          await api('setPasso', { nome: op.nome, passo: op.passo });
         } else if (op.type === 'stima') {
-          await apiPost('setStimato', { date: op.date, stimato: op.stimato });
+          await api('setStimato', { date: op.date, stimato: op.stimato });
         } else if (op.type === 'delete') {
-          await apiPost('delete', { id: op.id });
-          for (const d of Object.keys(state.days)) state.days[d] = state.days[d].filter(e => e.id !== op.id);
+          await api('delete', { id: op.id });
+          for (const d of Object.keys(state.days)) {
+            const n = state.days[d].length;
+            state.days[d] = state.days[d].filter(e => e.id !== op.id);
+            if (state.days[d].length !== n) dayChanged(d);
+          }
           store.set('days', state.days);
         }
-        state.outbox.shift();
-        saveOutbox();
+        done(op);
       } catch (err) {
-        if (err instanceof ServerError) {
+        if (err instanceof ServerError && !err.retry) {
           // Il server ha rifiutato l'operazione: la scarto per non bloccare la coda.
-          state.outbox.shift();
-          saveOutbox();
-          const old = /sconosciuta/i.test(err.message);
-          toast(op.type === 'template' && old
-            ? 'Template salvato solo sul telefono: serve la nuova versione dello script'
-            : op.type === 'passo' && old
-              ? 'Passo non salvato nel foglio: serve la nuova versione dello script'
-              : op.type === 'stima' && old
-                ? 'Giorno stimato salvato solo sul telefono: serve la nuova versione dello script'
-                : 'Non salvato: ' + err.message);
+          done(op);
+          const what = { template: 'Template salvato solo sul telefono', passo: 'Passo non salvato nel foglio',
+            stima: 'Giorno stimato salvato solo sul telefono' }[op.type];
+          toast(what && /sconosciuta/i.test(err.message) ? errText(err, what) : 'Non salvato: ' + err.message);
         } else {
-          break; // rete assente: riprovo più tardi
+          // rete assente o errore passeggero (token, foglio occupato): l'operazione resta in coda
+          if (err instanceof ServerError) toast('Sincronizzazione in pausa: ' + err.message);
+          break;
         }
       }
     }
   } finally {
+    state.inflight = null;
     state.syncing = false;
     updateSyncDot();
     render();
@@ -337,8 +390,14 @@ function replaceEntry(date, entry) {
   const list = state.days[date] || (state.days[date] = []);
   const i = list.findIndex(e => e.id === entry.id);
   if (i >= 0) list[i] = entry; else list.push(entry);
+  dayChanged(date);
   store.set('days', trimDays(state.days));
 }
+
+/* Un giorno caricato dal foglio mentre una modifica veniva confermata può arrivare "vecchio"
+   (letto prima della modifica): conto le modifiche confermate e in quel caso lo ricarico. */
+const dayRev = {};
+function dayChanged(date) { dayRev[date] = (dayRev[date] || 0) + 1; }
 
 function trimDays(days) {
   const keys = Object.keys(days).sort();
@@ -426,17 +485,16 @@ function setMealSequence(date, pasto, tokens) {
 
 /** Salva un nuovo ordine per le voci vere di un pasto (items = [{ id, ordine }]). */
 function setMealOrder(date, pasto, items) {
-  const start = state.syncing ? 1 : 0; // l'operazione in invio non si tocca
   const cur = new Map(entriesFor(date).map(e => [e.id, e.ordine]));
-  // aggiunte ancora in coda: il loro ordine si corregge lì, senza un riordino a parte
-  const queuedAdds = new Set(state.outbox.slice(start).filter(o => o.type === 'add').map(o => o.entry.id));
+  // aggiunte ancora in coda (non quella in invio): il loro ordine si corregge lì, senza un riordino a parte
+  const queuedAdds = new Set(state.outbox.filter(o => free(o) && o.type === 'add').map(o => o.entry.id));
   const changed = items.filter(it => !queuedAdds.has(it.id) && cur.get(it.id) !== it.ordine);
   const byId = new Map(items.map(it => [it.id, it.ordine]));
   // aggiorno subito le copie locali (server e aggiunte in coda)
   for (const e of state.days[date] || []) if (byId.has(e.id)) e.ordine = byId.get(e.id);
-  for (const op of state.outbox.slice(start)) if (op.type === 'add' && byId.has(op.entry.id)) op.entry.ordine = byId.get(op.entry.id);
+  for (const op of state.outbox) if (free(op) && op.type === 'add' && byId.has(op.entry.id)) op.entry.ordine = byId.get(op.entry.id);
   // un solo riordino in coda per pasto: unisco quello precedente non ancora inviato
-  const prev = state.outbox.find((o, k) => k >= start && o.type === 'reorder' && o.date === date && o.pasto === pasto);
+  const prev = state.outbox.find(o => free(o) && o.type === 'reorder' && o.date === date && o.pasto === pasto);
   const merged = new Map((prev ? prev.items : []).map(it => [it.id, it.ordine]));
   changed.forEach(it => merged.set(it.id, it.ordine));
   state.outbox = state.outbox.filter(o => o !== prev);
@@ -446,10 +504,13 @@ function setMealOrder(date, pasto, items) {
   flush();
 }
 
-async function loadDay(date) {
+async function loadDay(date, retry = true) {
   if (!configured()) return;
+  const rev = dayRev[date] || 0;
   try {
-    const data = await apiGet('day', { date });
+    const data = await api('day', { date });
+    // nel frattempo una modifica di quel giorno è stata confermata: la risposta può essere vecchia
+    if ((dayRev[date] || 0) !== rev) { if (retry) await loadDay(date, false); return; }
     state.days[date] = data.entries;
     store.set('days', trimDays(state.days));
     if (date === state.date) render();
@@ -461,7 +522,7 @@ async function loadDay(date) {
 async function loadCatalog(showToast = false) {
   if (!configured()) return false;
   try {
-    const data = await apiGet('bootstrap');
+    const data = await api('bootstrap');
     state.foods = data.foods;
     // passi cambiati sul telefono e non ancora nel foglio
     for (const o of state.outbox) {
@@ -486,16 +547,10 @@ async function loadCatalog(showToast = false) {
     store.set('pasti', state.pasti);
     store.set('preferiti', state.preferiti);
     store.set('obiettivi', state.obiettivi);
+    // il template del foglio vince, salvo una modifica ancora in coda
     if (Array.isArray(data.template) && !state.outbox.some(o => o.type === 'template')) {
-      if (!data.template.length && state.template.length && !store.get('tplSynced', false)) {
-        // script appena aggiornato: porto nel foglio il template creato sul telefono
-        queue({ type: 'template', items: tplPayload(state.template) });
-        flush();
-      } else {
-        state.template = data.template;
-        store.set('template', state.template);
-        store.set('tplSynced', true);
-      }
+      state.template = data.template;
+      store.set('template', state.template);
     }
     store.set('catalogAt', Date.now());
     if (showToast) toast(`Catalogo aggiornato: ${state.foods.length} voci`);
@@ -512,11 +567,10 @@ async function loadCatalog(showToast = false) {
 /* ------------------------------------------------------------------ */
 
 function addEntry(food, qty, pasto, date = state.date) {
-  const m = compute(food, qty);
   const entry = {
     id: uid(), date, ora: date === todayStr() ? nowTime() : '', pasto,
     alimento: food.nome, quantita: Number(qty), unita: food.unita,
-    kcal: r1(m.kcal), p: r1(m.p), c: r1(m.c), l: r1(m.l), ins: r1(m.ins), sat: r1(m.sat),
+    ...roundAll(compute(food, qty)),
     ordine: nextOrder(date, pasto),
   };
   queue({ type: 'add', entry });
@@ -526,8 +580,7 @@ function addEntry(food, qty, pasto, date = state.date) {
     store.set('stimati', state.stimati);
     queue({ type: 'stima', date, stimato: null });
   }
-  state.recent = [food.nome, ...state.recent.filter(n => n !== food.nome)].slice(0, 15);
-  store.set('recent', state.recent);
+  pushRecent(food.nome);
   render();
   flush();
   return entry;
@@ -562,9 +615,7 @@ function deleteEntry(entry, quiet = false) {
   toast(`${entry.alimento} eliminato`, {
     label: 'Annulla',
     fn: () => {
-      const food = byName.get(norm(entry.alimento));
-      const copy = { ...entry, id: uid(), pending: undefined };
-      if (food) Object.assign(copy, roundAll(compute(food, entry.quantita)));
+      const copy = { ...entry, id: uid(), pending: undefined, ...entryValues(entry, entry.quantita) };
       queue({ type: 'add', entry: copy });
       render();
       flush();
@@ -572,20 +623,11 @@ function deleteEntry(entry, quiet = false) {
   });
 }
 
-function roundAll(m) {
-  return { kcal: r1(m.kcal), p: r1(m.p), c: r1(m.c), l: r1(m.l), ins: r1(m.ins), sat: r1(m.sat) };
-}
-
 function updateEntry(entry, qty, pasto) {
   const patch = { quantita: Number(qty), pasto };
   if (pasto !== entry.pasto) patch.ordine = nextOrder(entry.date, pasto);
-  const food = byName.get(norm(entry.alimento));
-  let local = {};
-  if (food) local = roundAll(compute(food, qty));
-  else if (entry.quantita) {
-    const f = qty / entry.quantita;
-    local = roundAll({ kcal: entry.kcal * f, p: entry.p * f, c: entry.c * f, l: entry.l * f, ins: (entry.ins || 0) * f, sat: (entry.sat || 0) * f });
-  }
+  // come nello script: dall'alimento, o in proporzione se nel frattempo ha cambiato unità
+  const local = entry.quantita || foodOf(entry) ? entryValues(entry, qty) : {};
   // aggiorno subito anche la copia locale
   const list = state.days[entry.date] || [];
   const i = list.findIndex(e => e.id === entry.id);
@@ -596,15 +638,18 @@ function updateEntry(entry, qty, pasto) {
 }
 
 async function copyMeal(pasto, fromDate) {
-  if (!state.days[fromDate] && configured()) await loadDay(fromDate);
-  const src = entriesFor(fromDate).filter(e => e.pasto === pasto && Number(e.quantita) > 0);
+  const to = state.date;
+  // il giorno da copiare lo rileggo dal foglio se c'è rete, altrimenti uso la copia sul telefono
+  if (configured() && navigator.onLine) await loadDay(fromDate);
+  const src = mealEntries(entriesFor(fromDate), pasto).filter(e => Number(e.quantita) > 0);
   if (!src.length) { toast(`Nessuna voce in ${pasto} ${prettyDate(fromDate).toLowerCase()}`); return; }
   src.forEach(e => {
-    const food = byName.get(norm(e.alimento));
-    if (food) addEntry(food, e.quantita, pasto);
-    else {
-      queue({ type: 'add', entry: { ...e, id: uid(), date: state.date, pending: undefined } });
-    }
+    const food = foodOf(e);
+    if (food) { addEntry(food, e.quantita, pasto, to); return; }
+    // alimento non più nel catalogo (o con un'altra unità): copio i valori della voce
+    queue({ type: 'add', entry: {
+      ...e, id: uid(), date: to, pasto, ora: to === todayStr() ? nowTime() : '', ordine: nextOrder(to, pasto), pending: undefined,
+    } });
   });
   render();
   flush();
@@ -618,7 +663,8 @@ async function copyMeal(pasto, fromDate) {
 function render() {
   $('#dateLabel').textContent = prettyDate(state.date) + (state.date === todayStr() ? '' : ' ↺');
   $('#dateLabel').title = parseDate(state.date).toLocaleDateString('it-IT', { dateStyle: 'full' });
-  if (state.view === 'day') renderDay();
+  // durante il trascinamento il diario non si ridisegna (la voce trascinata sparirebbe): lo fa il rilascio
+  if (state.view === 'day' && !drag.active) renderDay();
   if (state.view === 'book') renderBook();
   updateSyncDot();
 }
@@ -833,84 +879,9 @@ function renderTemplate() {
 }
 
 /* Trascinamento delle voci del template (pressione lunga, poi trascina; anche tra pasti) */
-const tdrag = { timer: null, active: false };
-
-function setupTplDrag() {
-  const box = $('#tplList');
-  box.addEventListener('pointerdown', e => {
-    const row = e.target.closest('.entry.tpl');
-    if (!row || e.button > 0 || tdrag.active || e.target.closest('button')) return;
-    tdrag.start = { x: e.clientX, y: e.clientY };
-    clearTimeout(tdrag.timer);
-    tdrag.timer = setTimeout(() => startTplDrag(row, e.clientY), LONG_PRESS_MS);
-  });
-  window.addEventListener('pointermove', e => {
-    if (tdrag.active) { tdrag.lastY = e.clientY; moveTplDrag(e.clientY); return; }
-    if (tdrag.timer && tdrag.start && Math.hypot(e.clientX - tdrag.start.x, e.clientY - tdrag.start.y) > 8) {
-      clearTimeout(tdrag.timer); tdrag.timer = null;
-    }
-  });
-  const end = () => {
-    clearTimeout(tdrag.timer); tdrag.timer = null;
-    if (tdrag.active) endTplDrag();
-  };
-  window.addEventListener('pointerup', end);
-  window.addEventListener('pointercancel', end);
-  document.addEventListener('touchmove', e => { if (tdrag.active) e.preventDefault(); }, { passive: false });
-  box.addEventListener('contextmenu', e => { if (tdrag.active || tdrag.timer) e.preventDefault(); });
-}
-
-function startTplDrag(row, y) {
-  tdrag.timer = null;
-  tdrag.active = true;
-  tdrag.row = row;
-  tdrag.fromMeal = row.closest('.tpl-group').dataset.meal;
-  const r = row.getBoundingClientRect();
-  tdrag.offset = y - r.top;
-  const ph = document.createElement('div');
-  ph.className = 'entry placeholder';
-  ph.style.height = r.height + 'px';
-  row.parentNode.insertBefore(ph, row);
-  tdrag.ph = ph;
-  Object.assign(row.style, { position: 'fixed', left: r.left + 'px', width: r.width + 'px', top: r.top + 'px', margin: 0 });
-  row.classList.add('dragging');
-  document.body.classList.add('drag-on');
-  if (navigator.vibrate) navigator.vibrate(25);
-  tdrag.lastY = y;
-  tplAutoScroll();
-}
-
-function moveTplDrag(y) {
-  tdrag.row.style.top = (y - tdrag.offset) + 'px';
-  const groups = $$('#tplList .tpl-group');
-  let g = groups.find(c => { const r = c.getBoundingClientRect(); return y >= r.top && y <= r.bottom; });
-  if (!g) {
-    g = groups.reduce((best, c) => {
-      const r = c.getBoundingClientRect();
-      const d = Math.min(Math.abs(y - r.top), Math.abs(y - r.bottom));
-      return !best || d < best.d ? { c, d } : best;
-    }, null).c;
-  }
-  const rows = $$('.entry.tpl:not(.dragging)', g);
-  const ref = rows.find(r => { const b = r.getBoundingClientRect(); return y < b.top + b.height / 2; }) || null;
-  if (tdrag.ph.parentNode !== g || tdrag.ph.nextSibling !== ref) g.insertBefore(tdrag.ph, ref);
-  $$('#tplList .tpl-empty').forEach(m => { m.hidden = m.parentNode === g; });
-}
-
-function tplAutoScroll() {
-  if (!tdrag.active) return;
-  const main = $('main'), mr = main.getBoundingClientRect(), y = tdrag.lastY;
-  const edge = 70;
-  let v = 0;
-  if (y < mr.top + edge) v = -Math.ceil((mr.top + edge - y) / 6);
-  else if (y > mr.bottom - edge) v = Math.ceil((y - (mr.bottom - edge)) / 6);
-  if (v) { main.scrollTop += v; moveTplDrag(y); }
-  requestAnimationFrame(tplAutoScroll);
-}
+const tdrag = { timer: null, active: false, justDropped: false };
 
 function endTplDrag() {
-  tdrag.active = false;
-  document.body.classList.remove('drag-on');
   const moved = Number(tdrag.row.dataset.i);
   const toMeal = tdrag.ph.closest('.tpl-group').dataset.meal;
   // nuovo ordine: i gruppi dall'alto in basso, ogni voce prende il pasto del suo gruppo
@@ -925,7 +896,7 @@ function endTplDrag() {
   const same = key(items) === key(state.template);
   if (same) { renderTemplate(); return; }
   setTemplate(items);
-  if (toMeal !== tdrag.fromMeal) toast(`Spostato in ${toMeal}`);
+  if (toMeal !== tdrag.from.dataset.meal) toast(`Spostato in ${toMeal}`);
 }
 
 /** Aggiunge un alimento al template, in fondo alle voci del suo pasto. */
@@ -983,7 +954,7 @@ async function renderHistory() {
       const top = r.kcal ? y(r.kcal) : H - padB - 2;
       const bst = r.kcal ? goalState(r.kcal, gk) : null;
       const e = r.kcal && est(r);
-      svg += `<rect class="bar${r.kcal ? '' : ' zero'}${bst === 'over' ? ' over' : ''}${e ? ' est' : ''}" x="${x}" y="${top}" width="${w}" height="${H - padB - top}" rx="2"><title>${r.date}: ${fmt(r.kcal)} kcal${e ? ' (stimato)' : ''}</title></rect>`;
+      svg += `<rect class="bar${r.kcal ? '' : ' zero'}${bst === 'over' ? ' over' : ''}${e ? ' est' : ''}" x="${x}" y="${top}" width="${w}" height="${H - padB - top}" rx="2"><title>${esc(r.date)}: ${fmt(r.kcal)} kcal${e ? ' (stimato)' : ''}</title></rect>`;
       const step = rows.length > 14 ? 5 : rows.length > 7 ? 2 : 1;
       if (i % step === 0 || i === rows.length - 1) {
         svg += `<text x="${x + w / 2}" y="${H - 6}" text-anchor="middle">${parseDate(r.date).getDate()}</text>`;
@@ -1015,7 +986,7 @@ async function renderHistory() {
       </div>`;
     // giorni non ancora condensati (dal più recente), poi i mesi condensati
     $('#histList').innerHTML = '<h2>Giorni</h2>' + giorni.slice().reverse().map(r => `<div class="li">
-      <span><button data-date="${r.date}">${esc(prettyDate(r.date))}</button>${r.kcal && est(r) ? ' <span class="badge est">≈ stimato</span>' : ''}</span>
+      <span><button data-date="${esc(r.date)}">${esc(prettyDate(r.date))}</button>${r.kcal && est(r) ? ' <span class="badge est">≈ stimato</span>' : ''}</span>
       <span>${r.kcal ? fmt(r.kcal) + ' kcal · P ' + fmt(r.p) + ' C ' + fmt(r.c) + ' L ' + fmt(r.l) : '<span class="muted">-</span>'}</span>
     </div>`).join('');
     const box = $('#histMonths');
@@ -1046,7 +1017,7 @@ async function renderHistory() {
   else $('#histChart').innerHTML = '<p class="muted center">Caricamento…</p>';
   if (!configured()) return;
   try {
-    const data = await apiGet('history', { days, end });
+    const data = await api('history', { days, end });
     const keep = { days: data.days, giorni: data.giorni || data.days, mesi: data.mesi || [] };
     store.set(cacheKey, keep);
     if (state.view === 'history' && state.histDays === days) draw(keep);
@@ -1092,95 +1063,97 @@ function switchView(v) {
 const drag = { timer: null, active: false, justDropped: false };
 const LONG_PRESS_MS = 300;
 
-function setupDrag() {
-  const meals = $('#meals');
-  meals.addEventListener('pointerdown', e => {
-    // anche le voci vuote del template si possono trascinare
-    const row = e.target.closest('.entry');
-    if (!row || row.classList.contains('placeholder') || e.button > 0 || drag.active || e.target.closest('.qctl')) return;
-    drag.start = { x: e.clientX, y: e.clientY };
-    clearTimeout(drag.timer);
-    drag.timer = setTimeout(() => startDrag(row, e.clientY), LONG_PRESS_MS);
+/**
+ * Trascinamento con pressione lunga, usato dal diario e dal template.
+ * st: stato ({ active, timer, justDropped, row, ph, from, ... });
+ * cfg: box (contenitore), rowSel (voci trascinabili), noStart (dove la pressione non vale),
+ *      groupSel (gruppi = pasti), emptySel (scritta "Vuoto"), dropClass (gruppo di arrivo evidenziato), onDrop.
+ */
+function setupLongPressDrag(st, cfg) {
+  const box = cfg.box;
+  box.addEventListener('pointerdown', e => {
+    const row = e.target.closest(cfg.rowSel);
+    if (!row || row.classList.contains('placeholder') || e.button > 0 || st.active || e.target.closest(cfg.noStart)) return;
+    st.start = { x: e.clientX, y: e.clientY };
+    clearTimeout(st.timer);
+    st.timer = setTimeout(() => startDrag(st, cfg, row, e.clientY), LONG_PRESS_MS);
   });
   // se il dito si muove prima della pressione lunga, è uno scorrimento
   window.addEventListener('pointermove', e => {
-    if (drag.active) { drag.lastY = e.clientY; moveDrag(e.clientY); return; }
-    if (drag.timer && drag.start && Math.hypot(e.clientX - drag.start.x, e.clientY - drag.start.y) > 8) {
-      clearTimeout(drag.timer); drag.timer = null;
+    if (st.active) { st.lastY = e.clientY; moveDrag(st, cfg, e.clientY); return; }
+    if (st.timer && st.start && Math.hypot(e.clientX - st.start.x, e.clientY - st.start.y) > 8) {
+      clearTimeout(st.timer); st.timer = null;
     }
   });
   const end = () => {
-    clearTimeout(drag.timer); drag.timer = null;
-    if (drag.active) endDrag();
+    clearTimeout(st.timer); st.timer = null;
+    if (!st.active) return;
+    st.active = false;
+    st.justDropped = true;
+    setTimeout(() => { st.justDropped = false; }, 350);
+    document.body.classList.remove('drag-on');
+    cfg.onDrop();
   };
   window.addEventListener('pointerup', end);
   window.addEventListener('pointercancel', end);
   // durante il trascinamento la pagina non deve scorrere da sola
-  document.addEventListener('touchmove', e => { if (drag.active) e.preventDefault(); }, { passive: false });
-  meals.addEventListener('contextmenu', e => { if (drag.active || drag.timer) e.preventDefault(); });
+  document.addEventListener('touchmove', e => { if (st.active) e.preventDefault(); }, { passive: false });
+  box.addEventListener('contextmenu', e => { if (st.active || st.timer) e.preventDefault(); });
 }
 
-function startDrag(row, y) {
-  drag.timer = null;
-  drag.active = true;
-  drag.row = row;
-  drag.fromMeal = row.closest('.meal').dataset.meal;
+function startDrag(st, cfg, row, y) {
+  st.timer = null;
+  st.active = true;
+  st.row = row;
+  st.from = row.closest(cfg.groupSel);
   const r = row.getBoundingClientRect();
-  drag.offset = y - r.top;
+  st.offset = y - r.top;
   // segnaposto al posto della voce, che diventa "flottante" e segue il dito
   const ph = document.createElement('div');
   ph.className = 'entry placeholder';
   ph.style.height = r.height + 'px';
   row.parentNode.insertBefore(ph, row);
-  drag.ph = ph;
+  st.ph = ph;
   Object.assign(row.style, { position: 'fixed', left: r.left + 'px', width: r.width + 'px', top: r.top + 'px', margin: 0 });
   row.classList.add('dragging');
   document.body.classList.add('drag-on');
   if (navigator.vibrate) navigator.vibrate(25);
-  drag.lastY = y;
-  autoScroll();
+  st.lastY = y;
+  autoScroll(st, cfg);
 }
 
-function moveDrag(y) {
-  drag.row.style.top = (y - drag.offset) + 'px';
-  // pasto sotto il dito (o il più vicino)
-  const cards = $$('#meals .meal');
-  let card = cards.find(c => { const r = c.getBoundingClientRect(); return y >= r.top && y <= r.bottom; });
-  if (!card) {
-    card = cards.reduce((best, c) => {
+function moveDrag(st, cfg, y) {
+  st.row.style.top = (y - st.offset) + 'px';
+  // gruppo sotto il dito (o il più vicino)
+  const groups = $$(cfg.groupSel, cfg.box);
+  let g = groups.find(c => { const r = c.getBoundingClientRect(); return y >= r.top && y <= r.bottom; });
+  if (!g) {
+    g = groups.reduce((best, c) => {
       const r = c.getBoundingClientRect();
       const d = Math.min(Math.abs(y - r.top), Math.abs(y - r.bottom));
       return !best || d < best.d ? { c, d } : best;
     }, null).c;
   }
-  cards.forEach(c => c.classList.toggle('drop-target', c === card && c.dataset.meal !== drag.fromMeal));
-  // posizione tra le voci di quel pasto
-  const rows = $$('.entry:not(.dragging):not(.placeholder)', card);
-  let ref = rows.find(r => { const b = r.getBoundingClientRect(); return y < b.top + b.height / 2; });
-  if (!ref) ref = $('.meal-empty', card) || null;
-  if (ref ? drag.ph.nextSibling !== ref || drag.ph.parentNode !== card : drag.ph.parentNode !== card || drag.ph.nextSibling) {
-    card.insertBefore(drag.ph, ref);
-  }
-  const empty = $('.meal-empty', card);
-  $$('#meals .meal-empty').forEach(m => { m.hidden = m === empty; });
+  if (cfg.dropClass) groups.forEach(c => c.classList.toggle(cfg.dropClass, c === g && c !== st.from));
+  // posizione tra le voci di quel gruppo
+  const rows = $$(cfg.rowSel + ':not(.dragging):not(.placeholder)', g);
+  const ref = rows.find(r => { const b = r.getBoundingClientRect(); return y < b.top + b.height / 2; }) || null;
+  if (st.ph.parentNode !== g || st.ph.nextSibling !== ref) g.insertBefore(st.ph, ref);
+  $$(cfg.emptySel, cfg.box).forEach(m => { m.hidden = m.parentNode === g; });
 }
 
-function autoScroll() {
-  if (!drag.active) return;
-  const main = $('main'), mr = main.getBoundingClientRect(), y = drag.lastY;
+function autoScroll(st, cfg) {
+  if (!st.active) return;
+  const main = $('main'), mr = main.getBoundingClientRect(), y = st.lastY;
   const edge = 70;
   let v = 0;
   if (y < mr.top + edge) v = -Math.ceil((mr.top + edge - y) / 6);
   else if (y > mr.bottom - edge) v = Math.ceil((y - (mr.bottom - edge)) / 6);
-  if (v) { main.scrollTop += v; moveDrag(y); }
-  requestAnimationFrame(autoScroll);
+  if (v) { main.scrollTop += v; moveDrag(st, cfg, y); }
+  requestAnimationFrame(() => autoScroll(st, cfg));
 }
 
 function endDrag() {
-  drag.active = false;
-  drag.justDropped = true;
-  setTimeout(() => { drag.justDropped = false; }, 350);
-  document.body.classList.remove('drag-on');
   const card = drag.ph.parentNode.closest('.meal');
   const toMeal = card.dataset.meal;
   const token = el => (el.dataset.id ? 'e:' + el.dataset.id : 'g:' + el.dataset.gk);
@@ -1193,7 +1166,7 @@ function endDrag() {
   }
   const entries = entriesFor(state.date);
   const before = mealRows(entries, templateFor(state.date, entries), toMeal).map(x => (x.e ? 'e:' + x.e.id : 'g:' + x.g.key));
-  if (toMeal !== drag.fromMeal) {
+  if (toMeal !== drag.from.dataset.meal) {
     if (moved.startsWith('e:')) changeMeal(moved.slice(2), toMeal);
     setMealSequence(state.date, toMeal, tokens);
     toast(`Spostato in ${toMeal}`);
@@ -1218,6 +1191,9 @@ let sheetCleanup = null;
 // quando non è null, i fogli di aggiunta lavorano per il template invece che per il diario
 let pick = null;
 function openSheet(html, onMount) {
+  // passando da un foglio all'altro chiudo quello di prima (es. la fotocamera dello scanner)
+  if (typeof sheetCleanup === 'function') sheetCleanup();
+  sheetCleanup = null;
   $('#sheetBody').innerHTML = html;
   $('#sheet').hidden = false;
   $('#backdrop').hidden = false;
@@ -1284,7 +1260,7 @@ function openAdd(pasto = defaultMeal(), presetQuery = '', onPick = null) {
   pick = onPick;
   openSheet(`
     <h2>${onPick ? 'Aggiungi al template' : 'Aggiungi'}</h2>
-    <div class="chips" id="mealChips">${state.pasti.map(p => `<button class="chip${p === meal ? ' on' : ''}" data-p="${esc(p)}">${esc(p)}</button>`).join('')}</div>
+    ${mealChipsHtml(meal)}
     <div class="row-btns" style="margin-bottom:8px">
       <input class="search" id="q" type="search" placeholder="Cerca alimento o ricetta" autocomplete="off" value="${esc(presetQuery)}">
       <button class="step" id="scanBtn" title="Scansiona codice a barre" aria-label="Scansiona">▥</button>
@@ -1345,7 +1321,7 @@ function openAdd(pasto = defaultMeal(), presetQuery = '', onPick = null) {
   });
 }
 
-function results(query) {
+function results(query, create = true) {
   const nq = norm(query);
   let list;
   let label;
@@ -1356,8 +1332,8 @@ function results(query) {
     const words = nq.split(/\s+/);
     list = state.foods
       .map(f => {
+        if (!matchesAll(f.nome, words)) return null;
         const n = norm(f.nome);
-        if (!words.every(w => n.includes(w))) return null;
         let score = n.startsWith(nq) ? 0 : n.split(/\s+/).some(w => w.startsWith(words[0])) ? 1 : 2;
         if (state.recent.includes(f.nome)) score -= 0.5;
         return { f, score };
@@ -1371,10 +1347,10 @@ function results(query) {
   let html = label ? `<div class="sec-label">${label}</div>` : '';
   html += list.map(f => `<button class="res" data-n="${esc(f.nome)}">
       <div class="nm"><div>${esc(f.nome)} ${f.tipo === 'ricetta' ? '<span class="badge">ricetta</span>' : ''}</div>
-      <div class="meta">${fmt(f.kcal)} kcal per ${fmt(f.qta, f.qta % 1 ? 1 : 0)} ${esc(f.unita)}${f.categoria && f.tipo !== 'ricetta' ? ' · ' + esc(f.categoria) : ''}</div></div>
+      <div class="meta">${fmt(f.kcal)} kcal per ${fmtQ(f.qta)} ${esc(f.unita)}${f.categoria && f.tipo !== 'ricetta' ? ' · ' + esc(f.categoria) : ''}</div></div>
       <span class="meta">›</span></button>`).join('');
-  if (nq) html += `<button class="res" data-new><div class="nm"><div>+ Nuovo alimento “${esc(query.trim())}”</div><div class="meta">Aggiungilo al foglio Alimenti</div></div></button>`;
-  if (nq) html += `<button class="res" data-new-recipe><div class="nm"><div>+ Nuova ricetta “${esc(query.trim())}”</div><div class="meta">Scegli gli ingredienti, i valori li calcola il foglio</div></div></button>`;
+  if (nq && create) html += `<button class="res" data-new><div class="nm"><div>+ Nuovo alimento “${esc(query.trim())}”</div><div class="meta">Aggiungilo al foglio Alimenti</div></div></button>`;
+  if (nq && create) html += `<button class="res" data-new-recipe><div class="nm"><div>+ Nuova ricetta “${esc(query.trim())}”</div><div class="meta">Scegli gli ingredienti, i valori li calcola il foglio</div></div></button>`;
   if (!nq && !list.length) html += `<p class="muted center small">Scrivi per cercare tra ${state.foods.length} alimenti e ricette.</p>`;
   return html;
 }
@@ -1395,7 +1371,7 @@ function openQty(food, meal, presetQty = null, entry = null, replace = null, hin
       ? `<div class="title-btn"><span>${esc(name)}</span> ${food && food.tipo === 'ricetta' ? '<span class="badge">ricetta</span>' : ''}<button class="swap-hint" id="swap" aria-label="Cambia alimento">✎ cambia</button></div>`
       : `<h2>${esc(name)} ${food && food.tipo === 'ricetta' ? '<span class="badge">ricetta</span>' : ''}</h2>`}
     ${replace ? `<p class="muted small">Al posto di ${esc(replace.alimento)} · ${esc(replace.pasto)} · ${esc(prettyDate(replace.date))}</p>` : ''}
-    ${entry ? `<div class="chips" id="mealChips">${state.pasti.map(p => `<button class="chip${p === pasto ? ' on' : ''}" data-p="${esc(p)}">${esc(p)}</button>`).join('')}</div>` : (replace ? '' : `<p class="muted small">${pick ? `Template · ${esc(meal)}` : `In ${esc(meal)} · ${esc(prettyDate(state.date))}`}</p>`)}
+    ${entry ? mealChipsHtml(pasto) : (replace ? '' : `<p class="muted small">${pick ? `Template · ${esc(meal)}` : `In ${esc(meal)} · ${esc(prettyDate(state.date))}`}</p>`)}
     <div class="qty-row">
       <button class="step" data-d="-1">−</button>
       <input id="qty" type="number" inputmode="decimal" step="any" min="0" value="${qty}">
@@ -1422,15 +1398,8 @@ function openQty(food, meal, presetQty = null, entry = null, replace = null, hin
       presets.map(p => `<button class="chip" data-v="${p}">${fmtQ(p)} ${esc(unit)}</button>`).join('');
     if (hint) input.placeholder = '0';
     const upd = () => {
-      qty = Number(String(input.value).replace(',', '.')) || 0;
-      let m;
-      if (food) m = compute(food, qty);
-      else { const f = entry.quantita ? qty / entry.quantita : 0; m = { kcal: entry.kcal * f, p: entry.p * f, c: entry.c * f, l: entry.l * f }; }
-      $('#prev', body).innerHTML = `
-        <div><b>${fmt(m.kcal)}</b><span>kcal</span></div>
-        <div><b>${fmt(m.p, 1)}</b><span>proteine</span></div>
-        <div><b>${fmt(m.c, 1)}</b><span>carbo</span></div>
-        <div><b>${fmt(m.l, 1)}</b><span>lipidi</span></div>`;
+      qty = numIn(input.value);
+      $('#prev', body).innerHTML = previewHtml(custom ? compute(food, qty) : entryValues(entry, qty));
     };
     input.oninput = upd;
     // toccando − / + o le quantità rapide il campo resta attivo e la tastiera non si chiude
@@ -1466,7 +1435,7 @@ function openQty(food, meal, presetQty = null, entry = null, replace = null, hin
     });
     $('#ok', body).onclick = () => {
       commitPasso();
-      // una voce già nel diario può scendere a 0 (resta, si elimina con il pulsante Elimina)
+      // una voce già nel diario portata a 0 esce dal diario (se è nel template torna voce vuota)
       const empty = String(input.value).trim() === '';
       if (entry ? empty || qty < 0 : !(qty > 0)) { toast('Inserisci una quantità'); return; }
       if (entry && qty === 0) deleteEntry(entry, true);
@@ -1505,8 +1474,7 @@ function openSwap(entry) {
   `, body => {
     const q = $('#q', body);
     const draw = () => {
-      $('#results', body).innerHTML = results(q.value);
-      $$('#results .res[data-new], #results .res[data-new-recipe]', body).forEach(b => b.remove());
+      $('#results', body).innerHTML = results(q.value, false);
       $$('#results .res', body).forEach(b => {
         b.onclick = () => {
           const food = byName.get(norm(b.dataset.n));
@@ -1530,8 +1498,7 @@ function swapEntry(old, food, qty) {
   };
   queue({ type: 'delete', id: old.id });
   queue({ type: 'add', entry });
-  state.recent = [food.nome, ...state.recent.filter(n => n !== food.nome)].slice(0, 15);
-  store.set('recent', state.recent);
+  pushRecent(food.nome);
   render();
   flush();
 }
@@ -1580,7 +1547,8 @@ function nudgeGhost(g) {
 }
 
 function openEdit(entry) {
-  openQty(byName.get(norm(entry.alimento)) || null, entry.pasto, null, entry);
+  // con un'unità diversa da quella dell'alimento la voce si scala in proporzione ai suoi valori
+  openQty(foodOf(entry), entry.pasto, null, entry);
 }
 
 /* Nuovo alimento */
@@ -1602,19 +1570,19 @@ function openNewFood(pre = {}, meal = null, opts = {}) {
     ${edit && !opts.prev ? '<p class="muted small">Valori per la quantità di riferimento. Le voci già nel diario tengono i valori di prima finché non ne cambi la quantità.</p>' : ''}
     <label class="field">Nome<input id="nf-nome" value="${esc(pre.nome || '')}" autocomplete="off"></label>
     <div class="grid3">
-      <label class="field">Quantità rif.<input id="nf-qta" type="number" inputmode="decimal" value="${pre.qta || 100}"></label>
-      <label class="field">Unità<select id="nf-unita">${units.map(u => `<option${(pre.unita || 'g') === u ? ' selected' : ''}>${u}</option>`).join('')}</select></label>
-      <label class="field">Kcal<input id="nf-kcal" type="number" inputmode="decimal" value="${pre.kcal ?? ''}"></label>
+      <label class="field">Quantità rif.<input id="nf-qta" type="number" inputmode="decimal" value="${esc(pre.qta || 100)}"></label>
+      <label class="field">Unità<select id="nf-unita">${units.map(u => `<option${(pre.unita || 'g') === u ? ' selected' : ''}>${esc(u)}</option>`).join('')}</select></label>
+      <label class="field">Kcal<input id="nf-kcal" type="number" inputmode="decimal" value="${esc(pre.kcal)}"></label>
     </div>
     <div class="grid4">
-      <label class="field">Proteine (g)<input id="nf-p" type="number" inputmode="decimal" value="${pre.p ?? ''}"></label>
-      <label class="field">Carboidrati (g)<input id="nf-c" type="number" inputmode="decimal" value="${pre.c ?? ''}"></label>
-      <label class="field">Lipidi (g)<input id="nf-l" type="number" inputmode="decimal" value="${pre.l ?? ''}"></label>
-      <label class="field">di cui saturi (g)<input id="nf-sat" type="number" inputmode="decimal" value="${pre.sat ?? ''}"></label>
+      <label class="field">Proteine (g)<input id="nf-p" type="number" inputmode="decimal" value="${esc(pre.p)}"></label>
+      <label class="field">Carboidrati (g)<input id="nf-c" type="number" inputmode="decimal" value="${esc(pre.c)}"></label>
+      <label class="field">Lipidi (g)<input id="nf-l" type="number" inputmode="decimal" value="${esc(pre.l)}"></label>
+      <label class="field">di cui saturi (g)<input id="nf-sat" type="number" inputmode="decimal" value="${esc(pre.sat)}"></label>
     </div>
     <div class="grid4">
       <label class="field">Categoria<select id="nf-cat"><option value=""></option>${cats.map(c => `<option${pre.categoria === c ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
-      <label class="field">Passo − / +<input id="nf-passo" type="number" inputmode="decimal" placeholder="predefinito" value="${pre.passo > 0 ? pre.passo : ''}"></label>
+      <label class="field">Passo − / +<input id="nf-passo" type="number" inputmode="decimal" placeholder="predefinito" value="${pre.passo > 0 ? esc(pre.passo) : ''}"></label>
     </div>
     ${pre.source && !opts.prev ? `<p class="muted small">${esc(pre.source)}</p>` : ''}
     <div class="row-btns">
@@ -1647,9 +1615,9 @@ function openNewFood(pre = {}, meal = null, opts = {}) {
     const save = async btn => {
       const v = id => $(id, body).value;
       const food = {
-        nome: v('#nf-nome').trim(), qta: Number(v('#nf-qta')) || 100, unita: v('#nf-unita'),
-        kcal: Number(v('#nf-kcal')) || 0, p: Number(v('#nf-p')) || 0, c: Number(v('#nf-c')) || 0,
-        l: Number(v('#nf-l')) || 0, sat: Number(v('#nf-sat')) || 0, categoria: v('#nf-cat'),
+        nome: v('#nf-nome').trim(), qta: numIn(v('#nf-qta')) || 100, unita: v('#nf-unita'),
+        kcal: numIn(v('#nf-kcal')), p: numIn(v('#nf-p')), c: numIn(v('#nf-c')),
+        l: numIn(v('#nf-l')), sat: numIn(v('#nf-sat')), categoria: v('#nf-cat'),
         passo: numIn(v('#nf-passo')) > 0 ? rq(numIn(v('#nf-passo'))) : null,
       };
       if (!food.nome) { toast('Manca il nome'); return; }
@@ -1661,7 +1629,7 @@ function openNewFood(pre = {}, meal = null, opts = {}) {
       btn.textContent = 'Salvataggio…';
       try {
         if (edit) {
-          const data = await apiPost('updateFood', { nome: edit.nome, food });
+          const data = await api('updateFood', { nome: edit.nome, food });
           const saved = data.food;
           if (data.vecchioNome && data.vecchioNome !== saved.nome) renameFoodLocal(data.vecchioNome, saved.nome);
           const i = state.foods.findIndex(f => norm(f.nome) === norm(data.vecchioNome || edit.nome));
@@ -1673,7 +1641,7 @@ function openNewFood(pre = {}, meal = null, opts = {}) {
           if (opts.back) opts.back(saved); else closeSheet();
           return;
         }
-        const data = await apiPost('addFood', { food });
+        const data = await api('addFood', { food });
         const saved = data.food;
         // uno script vecchio non conosce il passo: lo tengo almeno sul telefono e lo rimando
         if (food.passo && !saved.passo) { saved.passo = food.passo; queue({ type: 'passo', nome: saved.nome, passo: food.passo }); flush(); }
@@ -1686,7 +1654,7 @@ function openNewFood(pre = {}, meal = null, opts = {}) {
         else if (opts.back) opts.back(saved);
         else closeSheet();
       } catch (err) {
-        toast(edit && /sconosciuta/i.test(err.message) ? 'Per modificare gli alimenti serve la nuova versione dello script' : err.message);
+        toast(edit ? errText(err, 'Per modificare gli alimenti') : err.message);
         $$('[data-mode]', body).forEach(x => { x.disabled = false; });
         btn.textContent = label;
       }
@@ -1732,11 +1700,7 @@ function openRecipe(food, opts = {}) {
         t.kcal += m.kcal; t.p += m.p; t.c += m.c; t.l += m.l;
       });
       const n = porz() || 1;
-      $('#rc-prev', body).innerHTML = `
-        <div><b>${fmt(t.kcal / n)}</b><span>kcal</span></div>
-        <div><b>${fmt(t.p / n, 1)}</b><span>proteine</span></div>
-        <div><b>${fmt(t.c / n, 1)}</b><span>carbo</span></div>
-        <div><b>${fmt(t.l / n, 1)}</b><span>lipidi</span></div>`;
+      $('#rc-prev', body).innerHTML = previewHtml({ kcal: t.kcal / n, p: t.p / n, c: t.c / n, l: t.l / n });
     };
     const drawList = () => {
       $('#rc-list', body).innerHTML = ingr.map((x, i) => {
@@ -1744,7 +1708,7 @@ function openRecipe(food, opts = {}) {
         const ok = f && f.tipo !== 'ricetta';
         return `<div class="entry rc-ing" data-i="${i}">
           <div class="nm"><div>${esc(x.alimento)}</div>${ok ? '' : '<div class="q st-over">mancante negli Alimenti</div>'}</div>
-          <input class="rc-qty" type="number" inputmode="decimal" min="0" step="any" value="${x.quantita || ''}" aria-label="Quantità di ${esc(x.alimento)}">
+          <input class="rc-qty" type="number" inputmode="decimal" min="0" step="any" value="${esc(x.quantita || '')}" aria-label="Quantità di ${esc(x.alimento)}">
           <span class="rc-u">${esc(ok ? f.unita : '')}</span>
           <button class="qb del" aria-label="Togli ${esc(x.alimento)}">×</button></div>`;
       }).join('') || '<p class="muted small">Nessun ingrediente: cercali qui sotto.</p>';
@@ -1762,7 +1726,7 @@ function openRecipe(food, opts = {}) {
       const nq = norm(q.value);
       const words = nq.split(/\s+/);
       const list = !nq ? [] : state.foods
-        .filter(f => f.tipo !== 'ricetta' && words.every(w => norm(f.nome).includes(w)))
+        .filter(f => f.tipo !== 'ricetta' && matchesAll(f.nome, words))
         .sort((a, b) => (norm(a.nome).startsWith(nq) ? 0 : 1) - (norm(b.nome).startsWith(nq) ? 0 : 1) || a.nome.localeCompare(b.nome))
         .slice(0, 8);
       $('#rc-res', body).innerHTML = list.map(f => `<button class="res" data-n="${esc(f.nome)}">
@@ -1797,7 +1761,7 @@ function openRecipe(food, opts = {}) {
       btn.textContent = 'Salvataggio…';
       try {
         const passo = numIn($('#rc-passo', body).value);
-        const data = await apiPost('saveRecipe', {
+        const data = await api('saveRecipe', {
           nome: food ? food.nome : '',
           ricetta: { nome, porzioni: porz(), passo: passo > 0 ? rq(passo) : null, ingredienti: items },
         });
@@ -1811,7 +1775,7 @@ function openRecipe(food, opts = {}) {
         render();
         if (opts.back) opts.back(saved); else closeSheet();
       } catch (err) {
-        toast(/sconosciuta/i.test(err.message) ? 'Per modificare le ricette serve la nuova versione dello script' : err.message);
+        toast(errText(err, 'Per modificare le ricette'));
         btn.disabled = false;
         btn.textContent = label;
       }
@@ -1837,7 +1801,7 @@ function renderBook() {
   const words = norm($('#bookQ').value).split(/\s+/).filter(Boolean);
   const list = state.foods
     .filter(f => (bookCat === '' || (bookCat === '__ricette' ? f.tipo === 'ricetta' : f.tipo !== 'ricetta' && f.categoria === bookCat))
-      && words.every(w => norm(f.nome).includes(w)))
+      && matchesAll(f.nome, words))
     .sort((a, b) => a.nome.localeCompare(b.nome, 'it'));
   if (!state.foods.length) { box.innerHTML = '<p class="muted small">Il catalogo è vuoto: collega il foglio nelle Impostazioni.</p>'; return; }
   box.innerHTML = `<p class="muted small book-count">${list.length} ${list.length === 1 ? 'voce' : 'voci'}</p>` + list.map(f => `<button class="li book-item" data-n="${esc(f.nome)}">
@@ -1882,12 +1846,7 @@ function openBookItem(food) {
       ? `Valori a porzione · la ricetta fa ${fmtQ(food.porzioni || 1)} ${(food.porzioni || 1) === 1 ? 'porzione' : 'porzioni'}`
       : `Valori per ${fmtQ(food.qta)} ${esc(food.unita)}${food.categoria ? ' · ' + esc(food.categoria) : ''}`}
       · passo − / + ${fmtQ(stepOf(food))} ${esc(food.unita)}${food.passo > 0 ? '' : ' (predefinito)'}</p>
-    <div class="preview">
-      <div><b>${fmt(food.kcal)}</b><span>kcal</span></div>
-      <div><b>${fmt(food.p, 1)}</b><span>proteine</span></div>
-      <div><b>${fmt(food.c, 1)}</b><span>carbo</span></div>
-      <div><b>${fmt(food.l, 1)}</b><span>lipidi</span></div>
-    </div>
+    <div class="preview">${previewHtml(food)}</div>
     ${rec ? `<div class="sec-label">Ingredienti (ricetta intera)</div><div class="list book-ingr">${ingr || '<p class="muted small">Nessun ingrediente.</p>'}</div>` : ''}
     ${used.length ? `<p class="muted small">Usato ${used.join(', ')}.</p>` : ''}
     <div id="bookBtns">
@@ -1915,13 +1874,13 @@ function openBookItem(food) {
       btn.disabled = true;
       btn.textContent = 'Elimino…';
       try {
-        await apiPost('deleteFood', { nome: food.nome });
+        await api('deleteFood', { nome: food.nome });
         removeFoodLocal(food.nome);
         toast(`${food.nome} eliminat${rec ? 'a' : 'o'}`);
         closeSheet();
         render();
       } catch (err) {
-        toast(/sconosciuta/i.test(err.message) ? 'Per eliminare serve la nuova versione dello script' : err.message);
+        toast(errText(err, 'Per eliminare'));
         btn.disabled = false;
         btn.textContent = 'Sì, elimina';
       }
@@ -1981,7 +1940,11 @@ function openScanner(meal, opts = {}) {
     <p class="muted small" id="scanMsg">Valori nutrizionali da Open Food Facts.</p>
   `, body => {
     let stream = null;
-    let stopped = false;
+    let stopped = false; // lettura in pausa (sto cercando un codice)
+    let closed = false;  // foglio chiuso o sostituito
+    let tick = null;
+    let timer = null;
+    const schedule = ms => { clearTimeout(timer); timer = setTimeout(tick, ms); };
     const lookup = async code => {
       stopped = true;
       $('#scanMsg', body).textContent = `Cerco ${code}…`;
@@ -2000,11 +1963,14 @@ function openScanner(meal, opts = {}) {
         if (opts.onFound) { opts.onFound(vals); return; }
         const existing = byName.get(norm(name));
         if (existing && meal) { openQty(existing, meal); return; }
-        if (existing) { toast(`${existing.nome} è già nel database`); closeSheet(); return; }
+        if (existing) { toast(`${existing.nome} è già nel Ricettario`); closeSheet(); return; }
         openNewFood(vals, meal);
       } catch (err) {
+        if (closed) return;
+        $('#scanMsg', body).textContent = err instanceof TypeError ? 'Rete assente: riprova' : err.message;
+        // la fotocamera riprende a cercare codici
         stopped = false;
-        $('#scanMsg', body).textContent = err.message;
+        if (tick) schedule(1000);
       }
     };
     $('#go', body).onclick = () => { const c = $('#ean', body).value.trim(); if (c) lookup(c); };
@@ -2013,26 +1979,29 @@ function openScanner(meal, opts = {}) {
     if (supported) {
       (async () => {
         try {
-          stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+          const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+          // foglio chiuso mentre si attendeva il permesso: spengo subito la fotocamera
+          if (closed) { s.getTracks().forEach(t => t.stop()); return; }
+          stream = s;
           const vid = $('#vid', body);
           vid.srcObject = stream;
           await vid.play();
           const det = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e'] });
-          const tick = async () => {
-            if (stopped || !stream) return;
+          tick = async () => {
+            if (stopped || closed || !stream) return;
             try {
               const codes = await det.detect(vid);
               if (codes.length) { if (navigator.vibrate) navigator.vibrate(60); lookup(codes[0].rawValue); return; }
             } catch { /* frame non pronto */ }
-            setTimeout(tick, 250);
+            schedule(250);
           };
           tick();
         } catch {
-          $('#scanMsg', body).textContent = 'Permesso fotocamera negato: inserisci il codice a mano.';
+          if (!closed) $('#scanMsg', body).textContent = 'Permesso fotocamera negato: inserisci il codice a mano.';
         }
       })();
     }
-    return () => { stopped = true; if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; };
+    return () => { closed = true; stopped = true; clearTimeout(timer); if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; };
   });
 }
 
@@ -2044,13 +2013,18 @@ function setDate(d) {
   state.date = d;
   render();
   loadDay(d);
-  if (d === todayStr()) loadDay(addDays(d, -1));
 }
 
 function bind() {
-  setupDrag();
+  setupLongPressDrag(drag, {
+    box: $('#meals'), rowSel: '.entry', noStart: '.qctl', groupSel: '.meal', emptySel: '.meal-empty',
+    dropClass: 'drop-target', onDrop: endDrag,
+  });
+  setupLongPressDrag(tdrag, {
+    box: $('#tplList'), rowSel: '.entry.tpl', noStart: 'button', groupSel: '.tpl-group', emptySel: '.tpl-empty',
+    onDrop: endTplDrag,
+  });
   setupSheetDrag();
-  setupTplDrag();
   $('#prevDay').onclick = () => setDate(addDays(state.date, -1));
   $('#nextDay').onclick = () => setDate(addDays(state.date, 1));
   $('#dateLabel').onclick = () => setDate(todayStr());
@@ -2074,11 +2048,10 @@ function bind() {
     store.set('cfg', state.cfg);
     $('#cfgStatus').textContent = 'Provo il collegamento…';
     try {
-      const data = await apiGet('ping');
+      const data = await api('ping');
       $('#cfgStatus').textContent = `Collegato a "${data.sheet}".`;
       await loadCatalog(true);
       await loadDay(state.date);
-      await loadDay(addDays(state.date, -1));
       flush();
       renderSettings();
     } catch (err) {
@@ -2097,7 +2070,7 @@ function bind() {
     state.obiettivi = g;
     store.set('obiettivi', g);
     try {
-      if (configured()) await apiPost('setGoals', { obiettivi: g });
+      if (configured()) await api('setGoals', { obiettivi: g });
       toast('Obiettivi salvati');
     } catch (err) { toast('Salvati sul telefono, non nel foglio: ' + err.message); }
   };
@@ -2115,7 +2088,6 @@ function bind() {
     render();
     flush();
     loadDay(state.date);
-    if (state.date === todayStr()) loadDay(addDays(state.date, -1));
   });
 }
 
@@ -2167,7 +2139,6 @@ async function init() {
   const at = store.get('catalogAt', 0);
   if (!state.foods.length || Date.now() - at > 6 * 3600 * 1000) loadCatalog();
   loadDay(state.date);
-  loadDay(addDays(state.date, -1));
   flush();
 }
 
