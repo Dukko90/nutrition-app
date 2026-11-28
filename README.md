@@ -20,7 +20,7 @@ index.html, app.js, sw.js                    apps-script/Code.gs          Nutrit
 | Alimenti | Database degli alimenti: valori riferiti a "Q.tà rif." nell'unità indicata |
 | Ricette | Una riga per ricetta: porzioni e valori **per porzione**, calcolati dalle formule |
 | Ingredienti | Righe ricetta → ingrediente → quantità (della ricetta intera). Gli ingredienti non presenti in Alimenti sono evidenziati in rosso |
-| Impostazioni | Obiettivi giornalieri come minimo e/o massimo (celle gialle: solo minimo = quota da superare, solo massimo = tetto, entrambi = intervallo), elenco pasti, alimenti abituali per pasto |
+| Impostazioni | Obiettivi giornalieri come minimo e/o massimo (celle gialle: solo minimo = quota da superare, solo massimo = tetto, entrambi = intervallo), elenco pasti, alimenti abituali per pasto, template di inizio giorno (colonne J:L: pasto, alimento, quantità abituale) |
 
 Per aggiungere una ricetta: scrivi gli ingredienti in **Ingredienti** (con il nome della ricetta nella colonna A) e una riga con nome e porzioni in **Ricette**. I valori si calcolano da soli e l'app la vede al prossimo "Aggiorna catalogo".
 
@@ -54,7 +54,8 @@ Repo → **Settings → Pages** → *Source*: **Deploy from a branch**, branch `
 
 - **+** apre la ricerca: scegli il pasto, cerca (accenti e maiuscole non contano), tocca un risultato, imposta la quantità.
 - Gli **abituali** del pasto (da Impostazioni nel foglio) compaiono come scorciatoie, insieme agli alimenti recenti.
-- Ogni giorno l'app mostra, a quantità 0 e su sfondo rigato, gli alimenti del giorno prima (o dell'ultimo giorno registrato): tocca quelli che mangi e inserisci la quantità ("come ieri" ripropone quella del giorno prima). Sono solo un modello: nel foglio finisce soltanto ciò che registri.
+- Ogni giorno il diario parte con le voci del **template di inizio giorno**, a quantità 0 e su sfondo rigato. Il primo **+** registra la quantità abituale (o un passo, se il template non ne ha una), poi **− / +** vanno a passi come sulle altre voci; toccando il nome scegli la quantità ("abituale" ripropone quella del template). Nel foglio finisce soltanto ciò che registri.
+- Il template si modifica in **Impostazioni → Template di inizio giorno**: **+ Aggiungi** cerca un alimento, − / + cambiano la quantità abituale, × toglie una voce (con Annulla), **Copia da oggi** lo sostituisce con il diario del giorno mostrato. Si salva nel foglio (Impostazioni, colonne J:L), dove puoi anche modificarlo a mano.
 - **↻ ieri** su un pasto copia in un colpo le voci dello stesso pasto del giorno prima, con le stesse quantità.
 - **Tieni premuta una voce** e trascinala per cambiarne la posizione nel pasto, oppure lasciala in un altro pasto. L'ordine viene salvato nella colonna Ordine del Diario.
 - I pulsanti **− / +** su ogni voce cambiano la quantità senza aprirla (10 g/ml alla volta, 1 per le unità); portandola a zero la voce viene eliminata, con Annulla.

@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-11-28.2';
+const APP_VERSION = '2026-11-28.3';
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
 const state = {
@@ -69,6 +69,7 @@ const state = {
   days: store.get('days', {}),          // { 'YYYY-MM-DD': [entry, ...] } dal server
   outbox: store.get('outbox', []),      // operazioni in attesa
   recent: store.get('recent', []),      // nomi usati di recente
+  template: store.get('template', []),  // template di inizio giorno: [{ pasto, alimento, quantita }]
   date: todayStr(),
   view: 'day',
   histDays: 14,
@@ -179,9 +180,15 @@ async function parse(res) {
 function saveOutbox() { store.set('outbox', state.outbox); updateSyncDot(); }
 
 function queue(op) {
-  // Accorpa le operazioni sulla stessa voce ancora in coda.
+  // Accorpa le operazioni sulla stessa voce ancora in coda,
+  // ma non quella già in invio (la prima, durante la sincronizzazione).
+  const start = state.syncing ? 1 : 0;
+  if (op.type === 'template') {
+    // conta solo l'ultima versione del template
+    state.outbox = state.outbox.filter((o, k) => k < start || o.type !== 'template');
+  }
   if (op.type === 'delete') {
-    const i = state.outbox.findIndex(o => o.type === 'add' && o.entry.id === op.id);
+    const i = state.outbox.findIndex((o, k) => k >= start && o.type === 'add' && o.entry.id === op.id);
     if (i >= 0) {
       state.outbox.splice(i, 1);
       state.outbox = state.outbox.filter(o => !(o.type === 'update' && o.id === op.id));
@@ -190,10 +197,9 @@ function queue(op) {
     }
   }
   if (op.type === 'update') {
-    const add = state.outbox.find(o => o.type === 'add' && o.entry.id === op.id);
+    const add = state.outbox.slice(start).find(o => o.type === 'add' && o.entry.id === op.id);
     if (add) { Object.assign(add.entry, op.patch, op.local || {}); saveOutbox(); return; }
     // un altro aggiornamento della stessa voce ancora in coda (non quello in invio): lo unisco
-    const start = state.syncing ? 1 : 0;
     const prev = state.outbox.slice(start).find(o => o.type === 'update' && o.id === op.id);
     if (prev) {
       Object.assign(prev.patch, op.patch);
@@ -226,6 +232,9 @@ async function flush() {
           const byId = new Map(op.items.map(it => [it.id, it.ordine]));
           for (const d of Object.keys(state.days)) for (const e of state.days[d]) if (byId.has(e.id)) e.ordine = byId.get(e.id);
           store.set('days', state.days);
+        } else if (op.type === 'template') {
+          await apiPost('setTemplate', { items: op.items });
+          store.set('tplSynced', true);
         } else if (op.type === 'delete') {
           await apiPost('delete', { id: op.id });
           for (const d of Object.keys(state.days)) state.days[d] = state.days[d].filter(e => e.id !== op.id);
@@ -238,7 +247,9 @@ async function flush() {
           // Il server ha rifiutato l'operazione: la scarto per non bloccare la coda.
           state.outbox.shift();
           saveOutbox();
-          toast('Non salvato: ' + err.message);
+          toast(op.type === 'template' && /sconosciuta/i.test(err.message)
+            ? 'Template salvato solo sul telefono: serve la nuova versione dello script'
+            : 'Non salvato: ' + err.message);
         } else {
           break; // rete assente: riprovo più tardi
         }
@@ -327,7 +338,7 @@ async function loadDay(date) {
     const data = await apiGet('day', { date });
     state.days[date] = data.entries;
     store.set('days', trimDays(state.days));
-    if (date === state.date || date === addDays(state.date, -1)) render();
+    if (date === state.date) render();
   } catch (err) {
     if (err instanceof ServerError) toast(err.message);
   }
@@ -346,6 +357,17 @@ async function loadCatalog(showToast = false) {
     store.set('pasti', state.pasti);
     store.set('preferiti', state.preferiti);
     store.set('obiettivi', state.obiettivi);
+    if (Array.isArray(data.template) && !state.outbox.some(o => o.type === 'template')) {
+      if (!data.template.length && state.template.length && !store.get('tplSynced', false)) {
+        // script appena aggiornato: porto nel foglio il template creato sul telefono
+        queue({ type: 'template', items: tplPayload(state.template) });
+        flush();
+      } else {
+        state.template = data.template;
+        store.set('template', state.template);
+        store.set('tplSynced', true);
+      }
+    }
     store.set('catalogAt', Date.now());
     if (showToast) toast(`Catalogo aggiornato: ${state.foods.length} voci`);
     render();
@@ -499,9 +521,14 @@ function renderDay() {
             <button class="qb" data-d="1" aria-label="Aumenta">+</button>
           </div>
           <span class="k">${fmt(e.kcal)}</span></div>`).join('');
-    const ghost = ghosts.map(g => `<button class="entry ghost" data-gn="${esc(g.alimento)}" data-gq="${g.quantita}">
-          <div class="nm"><div>${esc(g.alimento)}</div><div class="q">0 ${esc(g.unita)} · ieri ${fmt(g.quantita, g.quantita % 1 ? 1 : 0)}</div></div>
-          <span class="k">0</span></button>`).join('');
+    const ghost = ghosts.map(g => `<div class="entry ghost" data-gi="${tmpl.indexOf(g)}" role="button" tabindex="0">
+          <div class="nm"><div>${esc(g.alimento)}</div><div class="q">${g.quantita ? `abituale ${fmt(g.quantita, g.quantita % 1 ? 1 : 0)} ${esc(g.unita)}` : 'dal template'}</div></div>
+          <div class="qctl">
+            <button class="qb" data-d="-1" aria-label="Diminuisci" disabled>−</button>
+            <span class="qv">0<small>${esc(g.unita)}</small></span>
+            <button class="qb" data-d="1" aria-label="Aumenta">+</button>
+          </div>
+          <span class="k">0</span></div>`).join('');
     const rows = real + ghost || `<div class="meal-empty">Vuoto</div>`;
     return `<div class="card meal" data-meal="${esc(p)}">
       <div class="meal-head"><h3>${esc(p)}</h3><span class="kc">${list.length ? fmt(t.kcal) + ' kcal' : ''}</span>
@@ -526,11 +553,15 @@ function renderDay() {
     };
   });
   $$('#meals .entry.ghost').forEach(b => {
+    const g = tmpl[Number(b.dataset.gi)];
     b.onclick = () => {
-      const food = byName.get(norm(b.dataset.gn));
-      if (!food) { toast(`${b.dataset.gn} non è più nel catalogo`); return; }
-      openQty(food, b.closest('.meal').dataset.meal, null, null, null, Number(b.dataset.gq));
+      const food = byName.get(norm(g.alimento));
+      if (!food) { toast(`${g.alimento} non è più nel catalogo`); return; }
+      openQty(food, g.pasto, null, null, null, g.quantita);
     };
+    $('.qb[data-d="1"]', b).onclick = ev => { ev.stopPropagation(); nudgeGhost(g, b); };
+    // a 0 non c'è niente da togliere; il tocco non deve aprire il foglio
+    $('.qctl', b).onclick = ev => ev.stopPropagation();
   });
   $$('#meals .meal').forEach(card => {
     const p = card.dataset.meal;
@@ -541,29 +572,114 @@ function renderDay() {
 }
 
 /**
- * Modello del giorno: gli alimenti del giorno precedente (o dell'ultimo giorno
- * registrato prima di questo), a quantità 0. Solo per oggi; niente righe nel foglio.
- * Spariscono man mano che li registri.
+ * Template di inizio giorno: le voci del template (Impostazioni) a quantità 0.
+ * Solo per oggi; niente righe nel foglio finché non le registri.
+ * Spariscono man mano che le registri.
  */
 function templateFor(date, entries) {
   if (date !== todayStr()) return [];
-  let src = entriesFor(addDays(date, -1));
-  if (!src.length) {
-    const prev = Object.keys(state.days).filter(d => d < date && entriesFor(d).length).sort().pop();
-    if (prev) src = entriesFor(prev);
-  }
-  src = state.pasti.concat([...new Set(src.map(e => e.pasto))]).flatMap(p => mealEntries(src, p))
-    .filter((e, i, a) => a.indexOf(e) === i);
   const have = new Set(entries.map(e => e.pasto + '|' + norm(e.alimento)));
   const seen = new Set();
   const out = [];
-  for (const e of src) {
-    const k = e.pasto + '|' + norm(e.alimento);
+  for (const t of state.template) {
+    const k = t.pasto + '|' + norm(t.alimento);
     if (have.has(k) || seen.has(k)) continue;
     seen.add(k);
-    out.push({ pasto: e.pasto, alimento: e.alimento, unita: e.unita, quantita: e.quantita });
+    const food = byName.get(norm(t.alimento));
+    out.push({
+      pasto: t.pasto, alimento: food ? food.nome : t.alimento,
+      unita: food ? food.unita : (t.unita || ''), quantita: Number(t.quantita) > 0 ? Number(t.quantita) : null,
+    });
   }
   return out;
+}
+
+/* ------------------------------------------------------------------ */
+/* Template di inizio giorno (Impostazioni)                            */
+/* ------------------------------------------------------------------ */
+
+function tplPayload(items) {
+  return items.map(t => ({ pasto: t.pasto, alimento: t.alimento, quantita: Number(t.quantita) > 0 ? Number(t.quantita) : null }));
+}
+
+function setTemplate(items) {
+  state.template = items;
+  store.set('template', items);
+  queue({ type: 'template', items: tplPayload(items) });
+  if (state.view === 'settings') renderTemplate();
+  flush();
+}
+
+function tplMeals(items) {
+  const known = new Set(state.pasti);
+  return [...state.pasti, ...new Set(items.map(t => t.pasto).filter(p => !known.has(p)))];
+}
+
+function renderTemplate() {
+  const box = $('#tplList');
+  if (!box) return;
+  const items = state.template.map((t, i) => ({ t, i }));
+  box.innerHTML = tplMeals(state.template).map(p => {
+    const rows = items.filter(x => x.t.pasto === p);
+    if (!rows.length) return '';
+    return `<div class="tpl-meal">${esc(p)}</div>` + rows.map(({ t, i }) => {
+      const food = byName.get(norm(t.alimento));
+      const u = food ? food.unita : (t.unita || '');
+      const q = Number(t.quantita) || 0;
+      return `<div class="entry tpl" data-i="${i}">
+        <div class="nm"><div>${esc(t.alimento)}</div>${food ? '' : '<div class="q">non è nel catalogo</div>'}</div>
+        <div class="qctl">
+          <button class="qb" data-d="-1" aria-label="Diminuisci"${q ? '' : ' disabled'}>−</button>
+          <span class="qv">${q ? fmt(q, q % 1 ? 1 : 0) : '–'}<small>${esc(u)}</small></span>
+          <button class="qb" data-d="1" aria-label="Aumenta">+</button>
+        </div>
+        <button class="qb del" aria-label="Togli dal template">×</button></div>`;
+    }).join('');
+  }).join('') || '<p class="muted small">Template vuoto: ogni giorno il diario parte vuoto.</p>';
+  $$('.entry.tpl', box).forEach(row => {
+    const i = Number(row.dataset.i);
+    const t = state.template[i];
+    $$('.qb[data-d]', row).forEach(b => {
+      b.onclick = () => {
+        const food = byName.get(norm(t.alimento));
+        const next = r1((Number(t.quantita) || 0) + Number(b.dataset.d) * nudgeStep(food ? food.unita : t.unita));
+        const items = state.template.slice();
+        items[i] = { ...t, quantita: next > 0 ? next : null };
+        setTemplate(items);
+      };
+    });
+    $('.qb.del', row).onclick = () => {
+      const prev = state.template;
+      setTemplate(prev.filter((_, k) => k !== i));
+      toast(`${t.alimento} tolto dal template`, { label: 'Annulla', fn: () => setTemplate(prev) });
+    };
+  });
+  const d = state.date;
+  $('#tplFromDay').textContent = 'Copia da ' + prettyDate(d).toLowerCase();
+}
+
+/** Aggiunge un alimento al template, in fondo alle voci del suo pasto. */
+function addToTemplate(food, qty, pasto) {
+  const items = state.template.slice();
+  let at = items.length;
+  for (let k = items.length - 1; k >= 0; k--) if (items[k].pasto === pasto) { at = k + 1; break; }
+  items.splice(at, 0, { pasto, alimento: food.nome, quantita: Number(qty) > 0 ? Number(qty) : null, unita: food.unita });
+  setTemplate(items);
+  toast(`${food.nome} aggiunto al template (${pasto})`);
+}
+
+/** Sostituisce il template con le voci di un giorno del diario. */
+function templateFromDay(date) {
+  const entries = entriesFor(date);
+  const label = prettyDate(date).toLowerCase();
+  if (!entries.length) { toast(`Il diario di ${label} è vuoto`); return; }
+  const seen = new Set();
+  const items = tplMeals(entries).flatMap(p => mealEntries(entries, p))
+    .filter(e => { const k = e.pasto + '|' + norm(e.alimento); if (seen.has(k)) return false; seen.add(k); return true; })
+    .map(e => ({ pasto: e.pasto, alimento: e.alimento, quantita: Number(e.quantita) > 0 ? Number(e.quantita) : null, unita: e.unita }));
+  const prev = state.template;
+  setTemplate(items);
+  toast(`Template preso dal diario di ${label}: ${items.length} voci`, { label: 'Annulla', fn: () => setTemplate(prev) });
 }
 
 async function renderHistory() {
@@ -638,6 +754,7 @@ function renderSettings() {
   $('#cfgStatus').textContent = configured()
     ? `${state.foods.length} voci in catalogo${at ? ', aggiornato ' + new Date(at).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' }) : ''}.`
     : 'Inserisci URL e token per collegare il foglio.';
+  renderTemplate();
   updateSyncDot();
   $('#appVersion').textContent = APP_VERSION;
 }
@@ -781,6 +898,8 @@ function changeMeal(id, pasto) {
 /* ------------------------------------------------------------------ */
 
 let sheetCleanup = null;
+// quando non è null, i fogli di aggiunta lavorano per il template invece che per il diario
+let pick = null;
 function openSheet(html, onMount) {
   $('#sheetBody').innerHTML = html;
   $('#sheet').hidden = false;
@@ -792,16 +911,18 @@ function closeSheet(fromPop = false) {
   if ($('#sheet').hidden) return;
   if (typeof sheetCleanup === 'function') sheetCleanup();
   sheetCleanup = null;
+  pick = null;
   $('#sheet').hidden = true;
   $('#backdrop').hidden = true;
   if (!fromPop && history.state && history.state.sheet) history.back();
 }
 
 /* Aggiunta: ricerca alimento */
-function openAdd(pasto = defaultMeal(), presetQuery = '') {
+function openAdd(pasto = defaultMeal(), presetQuery = '', onPick = null) {
   let meal = pasto;
+  pick = onPick;
   openSheet(`
-    <h2>Aggiungi</h2>
+    <h2>${onPick ? 'Aggiungi al template' : 'Aggiungi'}</h2>
     <div class="chips" id="mealChips">${state.pasti.map(p => `<button class="chip${p === meal ? ' on' : ''}" data-p="${esc(p)}">${esc(p)}</button>`).join('')}</div>
     <div class="row-btns" style="margin-bottom:8px">
       <input class="search" id="q" type="search" placeholder="Cerca alimento o ricetta" autocomplete="off" value="${esc(presetQuery)}">
@@ -888,7 +1009,7 @@ function openQty(food, meal, presetQty = null, entry = null, replace = null, hin
       ? `<button class="title-btn" id="swap" aria-label="Cambia alimento"><span>${esc(name)}</span> ${food && food.tipo === 'ricetta' ? '<span class="badge">ricetta</span>' : ''}<span class="swap-hint">✎ cambia</span></button>`
       : `<h2>${esc(name)} ${food && food.tipo === 'ricetta' ? '<span class="badge">ricetta</span>' : ''}</h2>`}
     ${replace ? `<p class="muted small">Al posto di ${esc(replace.alimento)} · ${esc(replace.pasto)} · ${esc(prettyDate(replace.date))}</p>` : ''}
-    ${entry ? `<div class="chips" id="mealChips">${state.pasti.map(p => `<button class="chip${p === pasto ? ' on' : ''}" data-p="${esc(p)}">${esc(p)}</button>`).join('')}</div>` : (replace ? '' : `<p class="muted small">In ${esc(meal)} · ${esc(prettyDate(state.date))}</p>`)}
+    ${entry ? `<div class="chips" id="mealChips">${state.pasti.map(p => `<button class="chip${p === pasto ? ' on' : ''}" data-p="${esc(p)}">${esc(p)}</button>`).join('')}</div>` : (replace ? '' : `<p class="muted small">${pick ? `Template · ${esc(meal)}` : `In ${esc(meal)} · ${esc(prettyDate(state.date))}`}</p>`)}
     <div class="qty-row">
       <button class="step" data-s="${steps[0]}">−</button>
       <input id="qty" type="number" inputmode="decimal" step="any" min="0" value="${qty}">
@@ -897,13 +1018,13 @@ function openQty(food, meal, presetQty = null, entry = null, replace = null, hin
     </div>
     <div class="chips" id="presets"></div>
     <div class="preview" id="prev"></div>
-    <button class="btn" id="ok">${entry ? 'Salva' : replace ? 'Sostituisci' : 'Aggiungi'}</button>
+    <button class="btn" id="ok">${entry ? 'Salva' : replace ? 'Sostituisci' : pick ? 'Aggiungi al template' : 'Aggiungi'}</button>
     ${entry ? '<div style="height:8px"></div><button class="btn danger" id="del">Elimina</button>' : ''}
   `, body => {
     const input = $('#qty', body);
     const presets = ['g', 'ml'].includes(unit) ? [30, 50, 80, 100, 150, 200, 250] : [0.5, 1, 2, 3, 4];
     $('#presets', body).innerHTML =
-      (hint ? `<button class="chip fav" data-v="${hint}">come ieri · ${fmt(hint, hint % 1 ? 1 : 0)} ${esc(unit)}</button>` : '') +
+      (hint ? `<button class="chip fav" data-v="${hint}">abituale · ${fmt(hint, hint % 1 ? 1 : 0)} ${esc(unit)}</button>` : '') +
       presets.map(p => `<button class="chip" data-v="${p}">${fmt(p, p % 1 ? 1 : 0)} ${esc(unit)}</button>`).join('');
     if (hint) input.placeholder = '0';
     const upd = () => {
@@ -934,6 +1055,7 @@ function openQty(food, meal, presetQty = null, entry = null, replace = null, hin
       if (!(qty > 0)) { toast('Inserisci una quantità'); return; }
       if (entry) updateEntry(entry, qty, pasto);
       else if (replace) { swapEntry(replace, food, qty); toast(`${replace.alimento} → ${food.nome}`); }
+      else if (pick) pick(food, qty, meal);
       else { addEntry(food, qty, meal); toast(`${food.nome} aggiunto a ${meal}`); }
       closeSheet();
     };
@@ -995,6 +1117,23 @@ function nudgeEntry(entry, dir) {
   const next = r1((Number(entry.quantita) || 0) + dir * step);
   if (next <= 0) { deleteEntry(entry); return; } // sotto zero: elimino (con Annulla)
   updateEntry(entry, next, entry.pasto);
+}
+
+/**
+ * + su una voce del template: diventa una voce vera con la quantità abituale
+ * (o un passo, se il template non ne ha una). Va in fondo alle voci del pasto;
+ * i tocchi successivi agiscono su quella come sulle altre voci.
+ */
+function nudgeGhost(g, row) {
+  const food = byName.get(norm(g.alimento));
+  if (!food) { toast(`${g.alimento} non è più nel catalogo`); return; }
+  const btnTop = $('.qb[data-d="1"]', row).getBoundingClientRect().top;
+  const entry = addEntry(food, g.quantita || nudgeStep(food.unita), g.pasto);
+  // la riga sale tra le voci vere: scorro perché il + resti sotto il dito
+  const el = $(`#meals .entry[data-id="${CSS.escape(entry.id)}"]`);
+  if (!el) return;
+  $('main').scrollTop += $('.qb[data-d="1"]', el).getBoundingClientRect().top - btnTop;
+  el.classList.add('flash');
 }
 
 function openEdit(entry) {
@@ -1183,6 +1322,8 @@ function bind() {
     } catch (err) { toast('Salvati sul telefono, non nel foglio: ' + err.message); }
   };
   $('#syncNow').onclick = () => { flush(); loadDay(state.date); };
+  $('#tplAdd').onclick = () => openAdd(defaultMeal(), '', addToTemplate);
+  $('#tplFromDay').onclick = () => templateFromDay(state.date);
   $('#dbNew').onclick = () => openNewFood({}, null);
   $('#dbScan').onclick = () => openScanner(null);
 

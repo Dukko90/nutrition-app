@@ -14,6 +14,7 @@ const SH = {
   IMPOSTAZIONI: 'Impostazioni',
 };
 const DIARIO_COLS = 14; // A:N (N = ordine nel pasto)
+const TPL_COL = 10;     // Impostazioni J:L = template di inizio giorno (pasto, alimento, quantità), dalla riga 4
 const TZ = 'Europe/Rome';
 
 /* ------------------------------------------------------------------ */
@@ -87,6 +88,8 @@ function handle_(req) {
         return json_({ ok: true, food: withLock_(() => addFood_(req.food || {})) });
       case 'setGoals':
         return json_({ ok: true, obiettivi: withLock_(() => setGoals_(req.obiettivi || {})) });
+      case 'setTemplate':
+        return json_({ ok: true, template: withLock_(() => setTemplate_(req.items || [])) });
       default:
         throw new Error('Azione sconosciuta: ' + req.action);
     }
@@ -232,7 +235,41 @@ function bootstrap_() {
     pasti: pasti,
     preferiti: preferiti,
     obiettivi: { kcal: goals[0], p: goals[1], c: goals[2], l: goals[3] },
+    template: template_(imp),
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* Template di inizio giorno (Impostazioni J:L)                        */
+/* ------------------------------------------------------------------ */
+
+function template_(imp) {
+  const last = imp.getLastRow();
+  if (imp.getMaxColumns() < TPL_COL + 2 || last < 4) return [];
+  return imp.getRange(4, TPL_COL, last - 3, 3).getValues()
+    .filter(r => String(r[0]).trim() && String(r[1]).trim())
+    .map(r => ({ pasto: String(r[0]).trim(), alimento: String(r[1]).trim(), quantita: num_(r[2]) || null }));
+}
+
+/** Sostituisce il template con l'elenco ricevuto dall'app (nell'ordine dato). */
+function setTemplate_(items) {
+  const imp = sheet_(SH.IMPOSTAZIONI);
+  const rows = items
+    .filter(it => it && String(it.pasto || '').trim() && String(it.alimento || '').trim())
+    .map(it => [String(it.pasto).trim(), String(it.alimento).trim(), num_(it.quantita) > 0 ? num_(it.quantita) : '']);
+  if (imp.getMaxColumns() < TPL_COL + 2) {
+    imp.insertColumnsAfter(imp.getMaxColumns(), TPL_COL + 2 - imp.getMaxColumns());
+  }
+  if (!String(imp.getRange(3, TPL_COL).getValue()).trim()) {
+    // intestazioni, nello stile della sezione Preferiti
+    imp.getRange(2, TPL_COL).setValue('Template di inizio giorno');
+    imp.getRange(3, TPL_COL, 1, 3).setValues([['Pasto', 'Alimento', 'Quantità']]);
+  }
+  const old = Math.max(imp.getLastRow() - 3, 0);
+  if (3 + rows.length >= imp.getMaxRows()) imp.insertRowsAfter(imp.getMaxRows(), 3 + rows.length - imp.getMaxRows() + 10);
+  if (old) imp.getRange(4, TPL_COL, old, 3).clearContent();
+  if (rows.length) imp.getRange(4, TPL_COL, rows.length, 3).setValues(rows);
+  return template_(imp);
 }
 
 /* ------------------------------------------------------------------ */
