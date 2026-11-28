@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-11-28.21';
+const APP_VERSION = '2026-11-28.22';
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
 const state = {
@@ -659,6 +659,7 @@ function renderDay() {
   $$('#meals .entry.ghost').forEach(b => {
     const g = tmpl[Number(b.dataset.gi)];
     b.onclick = () => {
+      if (drag.justDropped) return;
       const food = byName.get(norm(g.alimento));
       if (!food) { toast(`${g.alimento} non è più nel catalogo`); return; }
       openQty(food, g.pasto, null, null, null, g.quantita);
@@ -683,11 +684,14 @@ function renderDay() {
 function templateFor(date, entries) {
   if (date !== todayStr()) return [];
   const have = new Set(entries.map(e => e.pasto + '|' + norm(e.alimento)));
+  // voci vuote trascinate in un altro pasto: restano nascoste finché esiste la voce creata
+  const ids = new Set(entries.map(e => e.id));
+  const moved = store.get('ghostMoves', {})[date] || {};
   const seen = new Set();
   const out = [];
   for (const t of state.template) {
     const k = t.pasto + '|' + norm(t.alimento);
-    if (have.has(k) || seen.has(k)) continue;
+    if (have.has(k) || seen.has(k) || ids.has(moved[k])) continue;
     seen.add(k);
     const food = byName.get(norm(t.alimento));
     out.push({
@@ -1025,8 +1029,9 @@ const LONG_PRESS_MS = 300;
 function setupDrag() {
   const meals = $('#meals');
   meals.addEventListener('pointerdown', e => {
-    const row = e.target.closest('.entry:not(.ghost)');
-    if (!row || e.button > 0 || drag.active || e.target.closest('.qctl')) return;
+    // anche le voci vuote del template si possono trascinare
+    const row = e.target.closest('.entry');
+    if (!row || row.classList.contains('placeholder') || e.button > 0 || drag.active || e.target.closest('.qctl')) return;
     drag.start = { x: e.clientX, y: e.clientY };
     clearTimeout(drag.timer);
     drag.timer = setTimeout(() => startDrag(row, e.clientY), LONG_PRESS_MS);
@@ -1054,6 +1059,8 @@ function startDrag(row, y) {
   drag.active = true;
   drag.row = row;
   drag.fromMeal = row.closest('.meal').dataset.meal;
+  drag.ghost = row.classList.contains('ghost')
+    ? templateFor(state.date, entriesFor(state.date))[Number(row.dataset.gi)] : null;
   const r = row.getBoundingClientRect();
   drag.offset = y - r.top;
   // segnaposto al posto della voce, che diventa "flottante" e segue il dito
@@ -1086,7 +1093,7 @@ function moveDrag(y) {
   // posizione tra le voci di quel pasto
   const rows = $$('.entry:not(.ghost):not(.dragging):not(.placeholder)', card);
   let ref = rows.find(r => { const b = r.getBoundingClientRect(); return y < b.top + b.height / 2; });
-  if (!ref) ref = $('.entry.ghost', card) || $('.meal-empty', card) || null;
+  if (!ref) ref = $('.entry.ghost:not(.dragging)', card) || $('.meal-empty', card) || null;
   if (ref ? drag.ph.nextSibling !== ref || drag.ph.parentNode !== card : drag.ph.parentNode !== card || drag.ph.nextSibling) {
     card.insertBefore(drag.ph, ref);
   }
@@ -1112,13 +1119,16 @@ function endDrag() {
   document.body.classList.remove('drag-on');
   const card = drag.ph.parentNode.closest('.meal');
   const toMeal = card.dataset.meal;
-  const id = drag.row.dataset.id;
+  const PH = '\u0000';
   // nuovo ordine del pasto di destinazione, con la voce al posto del segnaposto
   const ids = [];
   for (const el of $$('.entry:not(.ghost)', card)) {
-    if (el === drag.ph) ids.push(id);
+    if (el === drag.ph) ids.push(PH);
     else if (!el.classList.contains('dragging')) ids.push(el.dataset.id);
   }
+  if (drag.ghost) { dropGhost(drag.ghost, drag.fromMeal, toMeal, ids, PH); return; }
+  const id = drag.row.dataset.id;
+  ids[ids.indexOf(PH)] = id;
   const before = mealEntries(entriesFor(state.date), toMeal).map(e => e.id);
   if (toMeal !== drag.fromMeal) {
     changeMeal(id, toMeal);
@@ -1129,6 +1139,26 @@ function endDrag() {
   } else {
     render();
   }
+}
+
+/**
+ * Voce vuota del template lasciata in un nuovo posto: diventa una voce vera a 0
+ * (rigata come prima) in quella posizione, così l'ordine resta anche nel foglio.
+ * Rilasciata dov'era (stesso pasto, dopo le voci vere) non cambia niente.
+ */
+function dropGhost(g, fromMeal, toMeal, ids, PH) {
+  if (toMeal === fromMeal && ids[ids.length - 1] === PH) { render(); return; }
+  const food = byName.get(norm(g.alimento));
+  if (!food) { toast(`${g.alimento} non è più nel catalogo`); render(); return; }
+  const entry = addEntry(food, 0, toMeal);
+  if (toMeal !== fromMeal) {
+    // ricordo da quale voce del template viene, così quella di partenza sparisce (solo per oggi)
+    const all = store.get('ghostMoves', {});
+    store.set('ghostMoves', { [state.date]: { ...(all[state.date] || {}), [fromMeal + '|' + norm(g.alimento)]: entry.id } });
+  }
+  ids[ids.indexOf(PH)] = entry.id;
+  setMealOrder(state.date, toMeal, ids);
+  if (toMeal !== fromMeal) toast(`Spostato in ${toMeal}`);
 }
 
 /** Sposta una voce in un altro pasto (stessa quantità). */
