@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-11-28.17';
+const APP_VERSION = '2026-11-28.18';
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
 const state = {
@@ -1400,8 +1400,11 @@ function openNewFood(pre = {}, meal = null, opts = {}) {
   const units = ['g', 'ml', 'un', 'porz', 'ft'];
   if (pre.unita && !units.includes(pre.unita)) units.push(pre.unita);
   openSheet(`
-    <h2>${edit ? 'Modifica alimento' : 'Nuovo alimento'}</h2>
-    ${edit ? '<p class="muted small">Valori per la quantità di riferimento. Le voci già nel diario tengono i valori di prima finché non ne cambi la quantità.</p>' : ''}
+    <div class="sheet-head"><h2>${edit ? 'Modifica alimento' : 'Nuovo alimento'}</h2>
+      <button class="edit-food" id="nf-scan" aria-label="Leggi il codice a barre">▥ Codice a barre</button></div>
+    ${opts.prev ? `<div class="scan-note"><span>${esc(pre.source || '')}</span>
+      <button class="edit-food" id="nf-undo">↺ Valori di prima</button></div>` : ''}
+    ${edit && !opts.prev ? '<p class="muted small">Valori per la quantità di riferimento. Le voci già nel diario tengono i valori di prima finché non ne cambi la quantità.</p>' : ''}
     <label class="field">Nome<input id="nf-nome" value="${esc(pre.nome || '')}" autocomplete="off"></label>
     <div class="grid3">
       <label class="field">Quantità rif.<input id="nf-qta" type="number" inputmode="decimal" value="${pre.qta || 100}"></label>
@@ -1418,12 +1421,34 @@ function openNewFood(pre = {}, meal = null, opts = {}) {
       <label class="field">Categoria<select id="nf-cat"><option value=""></option>${cats.map(c => `<option${pre.categoria === c ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
       <label class="field">Passo − / +<input id="nf-passo" type="number" inputmode="decimal" placeholder="predefinito" value="${pre.passo > 0 ? pre.passo : ''}"></label>
     </div>
-    ${pre.source ? `<p class="muted small">${esc(pre.source)}</p>` : ''}
+    ${pre.source && !opts.prev ? `<p class="muted small">${esc(pre.source)}</p>` : ''}
     <div class="row-btns">
       ${edit ? '<button class="btn" data-mode="edit">Salva modifiche</button>' : `<button class="btn ghost" data-mode="only">Salva e basta</button>
       ${meal ? `<button class="btn" data-mode="log">Salva e aggiungi a ${esc(meal)}</button>` : ''}`}
     </div>
   `, body => {
+    // valori scritti nel modulo, per riaprirlo uguale dopo la scansione
+    const readForm = () => {
+      const v = id => $(id, body).value;
+      return {
+        ...pre, nome: v('#nf-nome'), qta: v('#nf-qta'), unita: v('#nf-unita'), kcal: v('#nf-kcal'), p: v('#nf-p'),
+        c: v('#nf-c'), l: v('#nf-l'), sat: v('#nf-sat'), categoria: v('#nf-cat'), passo: numIn(v('#nf-passo')) || null, source: '',
+      };
+    };
+    $('#nf-scan', body).onclick = () => {
+      const before = readForm();
+      const reopen = (vals, prev) => openNewFood(vals, meal, { ...opts, prev });
+      openScanner(meal, {
+        back: () => reopen(before, opts.prev),
+        onFound: off => {
+          // il nome resta quello scritto (in modifica cambiarlo sposterebbe tutti i riferimenti);
+          // se il campo è vuoto prendo quello di Open Food Facts
+          const nome = String(before.nome || '').trim() ? before.nome : off.nome;
+          reopen({ ...before, ...off, nome, categoria: before.categoria, passo: before.passo }, opts.prev || before);
+        },
+      });
+    };
+    if (opts.prev) $('#nf-undo', body).onclick = () => openNewFood({ ...opts.prev, source: '' }, meal, { ...opts, prev: null });
     const save = async btn => {
       const v = id => $(id, body).value;
       const food = {
@@ -1745,10 +1770,14 @@ function renameFoodLocal(old, nuovo) {
 }
 
 /* Scanner codici a barre + Open Food Facts */
-function openScanner(meal) {
+/**
+ * Scanner del codice a barre. Senza opzioni apre il prodotto trovato (o il modulo Nuovo alimento);
+ * con opts.onFound passa i valori di Open Food Facts a chi l'ha aperto, opts.back torna indietro.
+ */
+function openScanner(meal, opts = {}) {
   const supported = 'BarcodeDetector' in window && navigator.mediaDevices?.getUserMedia;
   openSheet(`
-    <h2>Codice a barre</h2>
+    <div class="sheet-head"><h2>Codice a barre</h2>${opts.back ? '<button class="edit-food" id="scanBack">← Torna al modulo</button>' : ''}</div>
     ${supported ? '<div class="scanner"><video id="vid" playsinline muted></video><div class="frame"></div></div>' : '<p class="muted small">La fotocamera per i codici a barre non è disponibile su questo browser: inserisci il codice a mano.</p>'}
     <div class="row-btns">
       <input class="search" id="ean" inputmode="numeric" placeholder="Codice EAN" autocomplete="off">
@@ -1767,21 +1796,24 @@ function openScanner(meal) {
         if (data.status !== 1 || !data.product) throw new Error('Prodotto non trovato su Open Food Facts');
         const p = data.product, n = p.nutriments || {};
         const name = [p.product_name_it || p.product_name, p.brands && p.brands.split(',')[0]].filter(Boolean).join(' ').trim();
-        const existing = byName.get(norm(name));
-        if (existing && meal) { openQty(existing, meal); return; }
-        if (existing) { toast(`${existing.nome} è già nel database`); closeSheet(); return; }
-        openNewFood({
+        const vals = {
           nome: name || `Prodotto ${code}`, qta: 100, unita: 'g',
           kcal: r1(n['energy-kcal_100g'] ?? (n.energy_100g ? n.energy_100g / 4.184 : 0)),
           p: r1(n.proteins_100g), c: r1(n.carbohydrates_100g), l: r1(n.fat_100g), sat: r1(n['saturated-fat_100g']),
           source: `Da Open Food Facts (${code}), valori per 100 g: controllali con l'etichetta.`,
-        }, meal);
+        };
+        if (opts.onFound) { opts.onFound(vals); return; }
+        const existing = byName.get(norm(name));
+        if (existing && meal) { openQty(existing, meal); return; }
+        if (existing) { toast(`${existing.nome} è già nel database`); closeSheet(); return; }
+        openNewFood(vals, meal);
       } catch (err) {
         stopped = false;
         $('#scanMsg', body).textContent = err.message;
       }
     };
     $('#go', body).onclick = () => { const c = $('#ean', body).value.trim(); if (c) lookup(c); };
+    if (opts.back) $('#scanBack', body).onclick = () => opts.back();
     $('#ean', body).onkeydown = e => { if (e.key === 'Enter') $('#go', body).click(); };
     if (supported) {
       (async () => {

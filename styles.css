@@ -177,6 +177,7 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
   display: flex; flex-direction: column; align-items: center; gap: 2px;
 }
 .tabbar .ti { font-size: 20px; line-height: 1.1; }
+.tabbar .ti-svg { display: block; width: 22px; height: 22px; margin: 0 auto; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 .tabbar button.on { color: var(--accent); font-weight: 600; }
 
 /* Bottom sheet */
@@ -253,7 +254,16 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 .book-ingr { margin-bottom: 12px; }
 .book-ingr .li { font-size: 14px; }
 .confirm-text { font-size: 14px; line-height: 1.45; margin: 4px 0 12px; }
-.step-row .edit-food {
+.sheet-head { display: flex; align-items: center; gap: 8px; }
+.sheet-head h2 { flex: 1; }
+.sheet-head .edit-food { margin-left: auto; flex-shrink: 0; }
+.scan-note {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 12px; padding: 8px 10px; border-radius: 8px;
+  background: var(--badge-bg); color: var(--badge-fg); font-size: 12px;
+}
+.scan-note span { flex: 1; }
+.scan-note .edit-food { flex-shrink: 0; }
+.step-row .edit-food, .sheet-head .edit-food, .scan-note .edit-food {
   margin-left: auto; border: 0; background: var(--accent-soft); color: var(--accent); border-radius: 999px;
   padding: 4px 10px; font-size: 13px; font-weight: 600;
 }
