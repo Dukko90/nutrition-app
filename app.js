@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-11-28.14';
+const APP_VERSION = '2026-11-28.15';
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
 const state = {
@@ -1193,7 +1193,7 @@ function openQty(food, meal, presetQty = null, entry = null, replace = null, hin
   const defStep = stepOf(null, unit);
   openSheet(`
     ${entry
-      ? `<button class="title-btn" id="swap" aria-label="Cambia alimento"><span>${esc(name)}</span> ${food && food.tipo === 'ricetta' ? '<span class="badge">ricetta</span>' : ''}<span class="swap-hint">✎ cambia</span></button>`
+      ? `<div class="title-btn"><span>${esc(name)}</span> ${food && food.tipo === 'ricetta' ? '<span class="badge">ricetta</span>' : ''}<button class="swap-hint" id="swap" aria-label="Cambia alimento">✎ cambia</button></div>`
       : `<h2>${esc(name)} ${food && food.tipo === 'ricetta' ? '<span class="badge">ricetta</span>' : ''}</h2>`}
     ${replace ? `<p class="muted small">Al posto di ${esc(replace.alimento)} · ${esc(replace.pasto)} · ${esc(prettyDate(replace.date))}</p>` : ''}
     ${entry ? `<div class="chips" id="mealChips">${state.pasti.map(p => `<button class="chip${p === pasto ? ' on' : ''}" data-p="${esc(p)}">${esc(p)}</button>`).join('')}</div>` : (replace ? '' : `<p class="muted small">${pick ? `Template · ${esc(meal)}` : `In ${esc(meal)} · ${esc(prettyDate(state.date))}`}</p>`)}
