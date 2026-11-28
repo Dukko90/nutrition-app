@@ -1,6 +1,6 @@
 // Service worker: tiene in cache i file dell'app per l'uso offline.
 // Le chiamate allo script Google non passano di qui (altra origine).
-const VERSION = 'np-v19';
+const VERSION = 'np-v20';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {

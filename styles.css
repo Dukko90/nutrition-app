@@ -301,10 +301,11 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 }
 
 /* Righe modello (alimenti di ieri a quantità 0) */
-.entry.ghost .nm div:first-child { color: var(--muted); }
-.entry.ghost .k { color: var(--muted); font-weight: 400; }
-.entry.ghost { background: repeating-linear-gradient(135deg, transparent 0 10px, var(--accent-soft) 10px 11px); }
-.entry.ghost .qv { color: var(--muted); }
+/* anche le voci vere a quantità 0 hanno lo stesso aspetto rigato */
+.entry.ghost .nm div:first-child, .entry.zero .nm div:first-child { color: var(--muted); }
+.entry.ghost .k, .entry.zero .k { color: var(--muted); font-weight: 400; }
+.entry.ghost, .entry.zero { background: repeating-linear-gradient(135deg, transparent 0 10px, var(--accent-soft) 10px 11px); }
+.entry.ghost .qv, .entry.zero .qv { color: var(--muted); }
 .entry .qb:disabled { opacity: .35; }
 .entry.flash { animation: flash .9s ease-out; }
 @keyframes flash { from { background: var(--accent-soft); } to { background: transparent; } }

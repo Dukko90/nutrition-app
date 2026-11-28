@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-11-28.7';
+const APP_VERSION = '2026-11-28.8';
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
 const state = {
@@ -513,7 +513,7 @@ function renderDay() {
     const list = mealEntries(entries, p);
     const ghosts = tmpl.filter(g => g.pasto === p);
     const t = sum(list);
-    const real = list.map(e => `<div class="entry${e.pending ? ' pending' : ''}" data-id="${esc(e.id)}" role="button" tabindex="0">
+    const real = list.map(e => `<div class="entry${e.pending ? ' pending' : ''}${Number(e.quantita) > 0 ? '' : ' zero'}" data-id="${esc(e.id)}" role="button" tabindex="0">
           <div class="nm"><div>${esc(e.alimento)}</div><div class="q">${e.ora ? esc(e.ora) : '&nbsp;'}</div></div>
           <div class="qctl">
             <button class="qb" data-d="-1" aria-label="Diminuisci"${Number(e.quantita) > 0 ? '' : ' disabled'}>−</button>
