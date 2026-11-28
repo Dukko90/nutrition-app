@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-11-28.6';
+const APP_VERSION = '2026-11-28.7';
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
 const state = {
@@ -516,7 +516,7 @@ function renderDay() {
     const real = list.map(e => `<div class="entry${e.pending ? ' pending' : ''}" data-id="${esc(e.id)}" role="button" tabindex="0">
           <div class="nm"><div>${esc(e.alimento)}</div><div class="q">${e.ora ? esc(e.ora) : '&nbsp;'}</div></div>
           <div class="qctl">
-            <button class="qb" data-d="-1" aria-label="Diminuisci">−</button>
+            <button class="qb" data-d="-1" aria-label="Diminuisci"${Number(e.quantita) > 0 ? '' : ' disabled'}>−</button>
             <span class="qv">${fmt(e.quantita, e.quantita % 1 ? 1 : 0)}<small>${esc(e.unita)}</small></span>
             <button class="qb" data-d="1" aria-label="Aumenta">+</button>
           </div>
@@ -538,6 +538,8 @@ function renderDay() {
   }).join('');
   $('#emptyHint').hidden = entries.length > 0 || tmpl.length > 0;
 
+  // un tocco su − disattivato (voce a 0) non deve aprire il dettaglio
+  $$('#meals .entry:not(.ghost) .qctl').forEach(c => { c.onclick = ev => ev.stopPropagation(); });
   $$('#meals .entry:not(.ghost) .qb').forEach(b => {
     b.onclick = ev => {
       ev.stopPropagation();
@@ -1095,7 +1097,9 @@ function openQty(food, meal, presetQty = null, entry = null, replace = null, hin
       c.onclick = () => { pasto = c.dataset.p; $$('#mealChips .chip', body).forEach(x => x.classList.toggle('on', x === c)); };
     });
     $('#ok', body).onclick = () => {
-      if (!(qty > 0)) { toast('Inserisci una quantità'); return; }
+      // una voce già nel diario può scendere a 0 (resta, si elimina con il pulsante Elimina)
+      const empty = String(input.value).trim() === '';
+      if (entry ? empty || qty < 0 : !(qty > 0)) { toast('Inserisci una quantità'); return; }
       if (entry) updateEntry(entry, qty, pasto);
       else if (replace) { swapEntry(replace, food, qty); toast(`${replace.alimento} → ${food.nome}`); }
       else if (pick) pick(food, qty, meal);
@@ -1157,8 +1161,10 @@ function nudgeStep(unit) { return ['g', 'ml'].includes(unit) ? 10 : 1; }
 
 function nudgeEntry(entry, dir) {
   const step = nudgeStep(entry.unita);
-  const next = r1((Number(entry.quantita) || 0) + dir * step);
-  if (next <= 0) { deleteEntry(entry); return; } // sotto zero: elimino (con Annulla)
+  const cur = Number(entry.quantita) || 0;
+  // − si ferma a 0: la voce resta nel diario (si elimina solo dal dettaglio)
+  const next = Math.max(0, r1(cur + dir * step));
+  if (next === cur) return;
   updateEntry(entry, next, entry.pasto);
 }
 

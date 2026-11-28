@@ -58,7 +58,7 @@ Repo → **Settings → Pages** → *Source*: **Deploy from a branch**, branch `
 - Il template si modifica in **Impostazioni → Template di inizio giorno**: **+ Aggiungi** cerca un alimento, − / + cambiano la quantità abituale, × toglie una voce (con Annulla), **Copia da oggi** lo sostituisce con il diario del giorno mostrato. Si salva nel foglio (Impostazioni, colonne J:L), dove puoi anche modificarlo a mano.
 - **↻ ieri** su un pasto copia in un colpo le voci dello stesso pasto del giorno prima, con le stesse quantità.
 - **Tieni premuta una voce** e trascinala per cambiarne la posizione nel pasto, oppure lasciala in un altro pasto. L'ordine viene salvato nella colonna Ordine del Diario.
-- I pulsanti **− / +** su ogni voce cambiano la quantità senza aprirla (10 g/ml alla volta, 1 per le unità); portandola a zero la voce viene eliminata, con Annulla.
+- I pulsanti **− / +** su ogni voce cambiano la quantità senza aprirla (10 g/ml alla volta, 1 per le unità). Una voce può scendere a 0 e resta nel diario (nel foglio con quantità e valori 0): per eliminarla aprila e usa **Elimina**.
 - Tocca una voce per cambiarne quantità o pasto, o per eliminarla (c'è "Annulla"). Toccando il nome dell'alimento (✎ cambia) lo sostituisci con un altro, mantenendo giorno, pasto e ora.
 - **Impostazioni → Database alimenti** aggiunge un alimento al foglio senza metterlo nel diario; dalla ricerca puoi scegliere tra "Salva e basta" e "Salva e aggiungi".
 - **▥** nella ricerca apre il lettore di codici a barre: i valori arrivano da Open Food Facts e vanno controllati con l'etichetta prima di salvare. La lettura con la fotocamera funziona solo su Chrome (Firefox non ha l'API BarcodeDetector): su Firefox si scrive il codice EAN a mano.
