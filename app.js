@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-11-28.3';
+const APP_VERSION = '2026-11-28.4';
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
 const state = {
@@ -954,7 +954,6 @@ function openAdd(pasto = defaultMeal(), presetQuery = '', onPick = null) {
     q.oninput = draw;
     $('#scanBtn', body).onclick = () => openScanner(meal);
     draw();
-    setTimeout(() => q.focus(), 150);
   });
 }
 
@@ -1063,7 +1062,8 @@ function openQty(food, meal, presetQty = null, entry = null, replace = null, hin
     if (entry) $('#swap', body).onclick = () => openSwap(entry);
     input.onkeydown = e => { if (e.key === 'Enter') $('#ok', body).click(); };
     upd();
-    setTimeout(() => { input.focus(); input.select(); }, 150);
+    // niente tastiera all'apertura: si apre solo toccando il campo, che seleziona il valore da sostituire
+    input.addEventListener('focus', () => setTimeout(() => input.select(), 0));
   });
 }
 
@@ -1090,7 +1090,6 @@ function openSwap(entry) {
     };
     q.oninput = draw;
     draw();
-    setTimeout(() => q.focus(), 150);
   });
 }
 
