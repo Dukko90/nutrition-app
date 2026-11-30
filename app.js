@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-11-30.4';
+const APP_VERSION = '2026-11-30.5';
 const DAY_START_H = 5; // il giorno del diario cambia alle 5 del mattino (vedi todayStr)
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
@@ -693,6 +693,7 @@ function renderDay() {
   ring.style.strokeDashoffset = String(C * (1 - Math.min(ratio, 1)));
   ring.classList.toggle('over', st === 'over');
   ring.classList.toggle('ok', st === 'ok');
+  ring.classList.toggle('under', st === 'under');
   $('#kcalNow').textContent = fmt(tot.kcal);
   $('#kcalSub').textContent = hasGoal(gk) ? goalStatusText(tot.kcal, gk) : 'kcal';
   $('#kcalSub').className = 'ring-sub' + (st ? ' st-' + st : '');
@@ -1141,7 +1142,7 @@ async function renderHistory() {
       const top = r.kcal ? y(r.kcal) : H - padB - 2;
       const bst = r.kcal ? goalState(r.kcal, gk) : null;
       const e = r.kcal && est(r);
-      svg += `<rect class="bar${r.kcal ? '' : ' zero'}${bst === 'over' ? ' over' : ''}${e ? ' est' : ''}" x="${x}" y="${top}" width="${w}" height="${H - padB - top}" rx="2"><title>${esc(r.date)}: ${fmt(r.kcal)} kcal${e ? ' (stimato)' : ''}</title></rect>`;
+      svg += `<rect class="bar${r.kcal ? '' : ' zero'}${bst ? ' ' + bst : ''}${e ? ' est' : ''}" x="${x}" y="${top}" width="${w}" height="${H - padB - top}" rx="2"><title>${esc(r.date)}: ${fmt(r.kcal)} kcal${e ? ' (stimato)' : ''}</title></rect>`;
       const step = rows.length > 14 ? 5 : rows.length > 7 ? 2 : 1;
       if (i % step === 0 || i === rows.length - 1) {
         svg += `<text x="${x + w / 2}" y="${H - 6}" text-anchor="middle">${parseDate(r.date).getDate()}</text>`;

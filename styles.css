@@ -362,7 +362,9 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 .entry .qb:disabled { opacity: .35; }
 
 /* Obiettivi a intervallo */
+/* Colore per stato (scelta di Giulio 30/11): ambra sotto il minimo, verde dentro, rosso sopra */
 .ring-fg.ok { stroke: var(--success); }
+.ring-fg.under { stroke: var(--warn); }
 .ring-goal { font-size: 10px; color: var(--muted); margin-top: 2px; }
 .st-under { color: var(--warn); }
 .st-over { color: var(--danger); }
@@ -375,6 +377,8 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 .goals .gl { font-size: 14px; }
 .goals input { width: 100%; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); font-size: 16px; text-align: center; color: var(--text); }
 .chart .bar.over { fill: var(--danger); }
+.chart .bar.under { fill: var(--warn); }
+.chart .bar.ok { fill: var(--success); }
 .chart .goal.min { stroke: var(--warn); }
 .chart .goal-band { fill: var(--accent-soft); }
 
@@ -463,7 +467,15 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
 .day-flag .df-sub { font-size: 12px; opacity: .85; }
 .day-flag.on { border: 1px solid var(--est); background: var(--badge-bg); color: var(--badge-fg); }
 .chip.stima { background: var(--badge-bg); color: var(--badge-fg); border-color: var(--est); font-weight: 600; }
-.chart .bar.est { fill: var(--est); }
+/* Giorni stimati: stesso colore dello stato ma barra chiara con bordo tratteggiato
+   (l'ambra pieno ora vuol dire "sotto il minimo") */
+.chart .bar.est {
+  fill-opacity: .3; stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 3 2;
+  vector-effect: non-scaling-stroke;
+}
+.chart .bar.est.under { stroke: var(--warn); }
+.chart .bar.est.ok { stroke: var(--success); }
+.chart .bar.est.over { stroke: var(--danger); }
 .badge.est { text-transform: none; letter-spacing: 0; font-weight: 600; margin-left: 4px; }
 .est-txt { color: var(--badge-fg); font-weight: 600; }
 .est-note { margin: -4px 0 12px; }
