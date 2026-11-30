@@ -20,7 +20,7 @@ index.html, app.js, sw.js                    apps-script/Code.gs          Nutrit
 | Alimenti | Database degli alimenti: valori riferiti a "Q.tà rif." nell'unità indicata. Colonna K **Passo** (facoltativa): di quanto cambiano i pulsanti − / + dell'app per quell'alimento |
 | Ricette | Una riga per ricetta: porzioni e valori **per porzione**, calcolati dalle formule. Colonna J **Passo** (facoltativa), in porzioni |
 | Ingredienti | Righe ricetta → ingrediente → quantità (della ricetta intera). Gli ingredienti non presenti in Alimenti sono evidenziati in rosso |
-| Mesi | Una riga per ogni mese condensato: giorni registrati, giorni stimati, media al giorno, media al giorno senza i giorni stimati e totali di kcal e macro (si crea da sola alla prima condensazione) |
+| Mesi | Una riga per ogni mese condensato: giorni registrati, giorni stimati, media al giorno, media al giorno senza i giorni stimati, creatina al giorno e totali di kcal, macro e creatina (si crea da sola alla prima condensazione) |
 | Archivio | Le righe del Diario dei mesi condensati, con le stesse colonne (si crea da sola) |
 | Impostazioni | Obiettivi giornalieri come minimo e/o massimo (celle gialle: solo minimo = quota da superare, solo massimo = tetto, entrambi = intervallo), elenco pasti, alimenti abituali per pasto, template di inizio giorno (colonne J:L: pasto, alimento, quantità abituale), giorni stimati segnati a mano (colonne N:O: data, sì/no) |
 
@@ -88,6 +88,7 @@ Per cene, cenoni e feste in cui non riesci a segnare tutto:
 - Lo fa il trigger del mattino (`installaTrigger`, una volta sola): gira ogni giorno tra le 5 e le 6, appena cambiato il giorno del diario, e lavora solo quando c'è un mese da chiudere, quindi se un 15 salta recupera il giorno dopo. (Un trigger installato prima, alle 3, funziona lo stesso: condensa solo un giorno più tardi.) Se il trigger manca, la condensazione parte comunque alla prima apertura dello Storico dopo il 15.
 - Perché: lo script legge tutto il Diario a ogni richiesta, quindi tenerlo corto (al massimo un mese e mezzo) mantiene l'app veloce. L'Archivio si legge solo in casi rari (un giorno vecchio aperto dall'app, una voce archiviata modificata, il grafico a 30 giorni subito dopo il 15) e solo per la parte che serve.
 - I giorni archiviati restano consultabili e modificabili dall'app; se modifichi o elimini una voce archiviata, o cambi a mano il segno "stimato" di un suo giorno, la riga del mese in **Mesi** si ricalcola.
+- **Creatina**: è l'alimento *Creatina* (0 kcal, in grammi, passo 1 g), con 6 g nel template (Stabili). Conta ogni alimento il cui nome inizia con "Creatina". Lo Storico mostra la media di grammi al giorno nel periodo scelto (7/14/30) e nei mesi: sui giorni registrati, con 0 nei giorni senza creatina, a partire dal primo giorno in cui l'hai segnata; oggi conta solo dopo averla presa. In **Mesi** ci sono le colonne *Creatina g/giorno* e *Creatina totale g*; nella **Dashboard** la colonna *Creatina* (oggi rispetto ai grammi del template, ultimi 14 giorni e media).
 - Dall'editor: **`anteprimaCondensazione`** mostra nel log cosa verrebbe condensato senza toccare il foglio; **`condensaMesi`** la esegue subito.
 
 ## Aggiornare il backend

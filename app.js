@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-11-28.25';
+const APP_VERSION = '2026-11-30.1';
 const DAY_START_H = 5; // il giorno del diario cambia alle 5 del mattino (vedi todayStr)
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
@@ -106,6 +106,8 @@ function nowTime() { const d = new Date(); return `${pad(d.getHours())}:${pad(d.
 function norm(s) {
   return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
 }
+/** Creatina: alimenti il cui nome inizia con "Creatina" (come nello script e nella Dashboard). */
+function isCreatina(nome) { return norm(nome).startsWith('creatina'); }
 function uid() {
   return (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 }
@@ -947,6 +949,10 @@ async function renderHistory() {
       return Boolean(r.stimato ?? r.auto);
     };
     const incl = state.histStime;
+    // creatina del giorno in grammi: dal diario sul telefono se c'è, altrimenti dal foglio
+    const crOf = r => (state.days[r.date]
+      ? state.days[r.date].reduce((a, e) => a + (isCreatina(e.alimento) ? Number(e.quantita) || 0 : 0), 0)
+      : Number(r.cr) || 0);
     const g = state.obiettivi;
     const gk = g.kcal;
     const max = Math.max(gk.max || 0, gk.min || 0, ...rows.map(r => r.kcal), 500) * 1.1;
@@ -973,7 +979,8 @@ async function renderHistory() {
     svg += '</svg>';
     $('#histChart').innerHTML = svg;
 
-    const logged = rows.filter(r => r.n > 0 || r.kcal > 0);
+    // giorni con almeno qualcosa di calorico (un giorno con solo creatina o acqua non conta, come nei Mesi)
+    const logged = rows.filter(r => r.kcal > 0);
     const nEst = logged.filter(est).length;
     const used = incl ? logged : logged.filter(r => !est(r));
     const avg = k => used.length ? used.reduce((a, r) => a + r[k], 0) / used.length : 0;
@@ -991,11 +998,36 @@ async function renderHistory() {
         <div><b>${fmt(avg('p'))}</b><span>proteine g</span></div>
         <div><b>${fmt(avg('c'))}</b><span>carboidrati g</span></div>
         <div><b>${fmt(avg('l'))}</b><span>lipidi g</span></div>
+      </div>${crStats()}`;
+    /*
+     * Creatina: media dei grammi sui giorni registrati del periodo, con 0 nei giorni senza creatina.
+     * Si conta dal primo giorno con creatina (o da tutto il periodo se era già presa nei mesi condensati);
+     * oggi conta solo se l'hai già presa, perché la giornata non è finita.
+     */
+    function crStats() {
+      const seen = new Map();
+      giorni.concat(rows).forEach(r => seen.set(r.date, r));
+      const prima = mesi.some(m => m.crTot > 0);
+      const primo = prima ? '' : [...seen.values()].filter(r => crOf(r) > 0).map(r => r.date).sort()[0];
+      if (primo === undefined) return '';
+      const cd = rows.filter(r => r.date >= primo && (r.n > 0 || r.kcal > 0 || crOf(r) > 0) && (r.date !== end || crOf(r) > 0));
+      if (!cd.length) return '';
+      const tot = cd.reduce((a, r) => a + crOf(r), 0);
+      const prese = cd.filter(r => crOf(r) > 0).length;
+      const dal = primo > rows[0].date ? `, dal ${parseDate(primo).toLocaleDateString('it-IT', { day: 'numeric', month: 'long' })} (la prima registrata)` : '';
+      return `<div class="cr-box">
+        <h2>Creatina</h2>
+        <div class="stats cr">
+          <div><b>${fmt(tot / cd.length, 1)} g</b><span>media al giorno</span></div>
+          <div><b>${prese} / ${cd.length}</b><span>giorni in cui l'hai presa</span></div>
+        </div>
+        <p class="muted small">Media sui giorni registrati${dal}: i giorni senza creatina contano 0.</p>
       </div>`;
+    }
     // giorni non ancora condensati (dal più recente), poi i mesi condensati
     $('#histList').innerHTML = '<h2>Giorni</h2>' + giorni.slice().reverse().map(r => `<div class="li">
       <span><button data-date="${esc(r.date)}">${esc(prettyDate(r.date))}</button>${r.kcal && est(r) ? ' <span class="badge est">≈ stimato</span>' : ''}</span>
-      <span>${r.kcal ? fmt(r.kcal) + ' kcal · P ' + fmt(r.p) + ' C ' + fmt(r.c) + ' L ' + fmt(r.l) : '<span class="muted">-</span>'}</span>
+      <span>${r.kcal ? fmt(r.kcal) + ' kcal · P ' + fmt(r.p) + ' C ' + fmt(r.c) + ' L ' + fmt(r.l) : crOf(r) > 0 ? '' : '<span class="muted">-</span>'}${crOf(r) > 0 ? `<small class="cr-txt">creatina ${fmtQ(crOf(r))} g</small>` : ''}</span>
     </div>`).join('');
     const box = $('#histMonths');
     box.hidden = !mesi.length;
@@ -1007,7 +1039,7 @@ async function renderHistory() {
     };
     box.innerHTML = mesi.length ? `<h2>Mesi</h2><p class="muted small">Media al giorno sui giorni registrati${incl ? '' : ' (senza i giorni stimati)'}. Dal 15 di ogni mese il mese precedente viene condensato qui.</p>` + mesi.map(m => `<div class="li month">
       <div><b>${esc(monthName(m.mese))}</b><small>${m.giorni} ${m.giorni === 1 ? 'giorno registrato' : 'giorni registrati'}${m.stimati ? ` · <span class="est-txt">${m.stimati} ${m.stimati === 1 ? 'stimato' : 'stimati'}</span>` : ''}</small></div>
-      <span>${mVal(m)}</span>
+      <span>${mVal(m)}${m.creatina !== null && m.creatina !== undefined ? `<small class="cr-txt">creatina ${fmt(m.creatina, 1)} g/giorno</small>` : ''}</span>
     </div>`).join('') : '';
     $$('#histEst button').forEach(b => {
       b.onclick = () => {

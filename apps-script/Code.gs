@@ -27,6 +27,14 @@ const INIZIO_GIORNO_H = 5;
 // oppure se è segnato a mano in Impostazioni N:O (Data, Stimato sì/no), che vince sull'automatico.
 const STIME_CAT = 'stime';
 const STIMA_COL = 14; // Impostazioni N (data), O (sì/no), dalla riga 4
+// Creatina: le voci il cui alimento inizia con "Creatina" (come "Creatina*" nella Dashboard);
+// la quantità (grammi) entra nello storico e nelle medie, con 0 nei giorni registrati senza creatina.
+const CREATINA = 'creatina';
+
+/** true se l'alimento è creatina (il nome inizia con "Creatina", accenti e maiuscole non contano). */
+function isCreatina_(nome) {
+  return key_(nome).indexOf(CREATINA) === 0;
+}
 
 /* ------------------------------------------------------------------ */
 /* Setup                                                               */
@@ -531,18 +539,19 @@ function history_(days, end) {
   const out = {};
   for (let d = parseDate_(from); fmtDate_(d) <= endStr; d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1)) {
     const k = fmtDate_(d);
-    out[k] = { date: k, kcal: 0, p: 0, c: 0, l: 0, n: 0 };
+    out[k] = { date: k, kcal: 0, p: 0, c: 0, l: 0, n: 0, cr: 0 };
   }
   all.forEach(r => {
     const t = out[cellDate_(r[0])];
     if (!t || !r[3]) return;
     t.kcal += num_(r[6]); t.p += num_(r[7]); t.c += num_(r[8]); t.l += num_(r[9]); t.n += 1;
+    if (isCreatina_(r[3])) t.cr += num_(r[4]);
   });
   const keys = Object.keys(out).sort();
   const pick = k => {
     const t = out[k];
     return { date: k, kcal: round2_(t.kcal), p: round2_(t.p), c: round2_(t.c), l: round2_(t.l), n: t.n,
-      auto: Boolean(auto[k]), stimato: ctx.stimato(k, auto[k]) };
+      cr: round2_(t.cr), auto: Boolean(auto[k]), stimato: ctx.stimato(k, auto[k]) };
   };
   return {
     days: keys.filter(k => k >= windowStart).map(pick),
@@ -555,7 +564,9 @@ function history_(days, end) {
       return { mese: k, giorni: m.giorni, n: m.n, kcal: avg(m.kcal), p: avg(m.p), c: avg(m.c), l: avg(m.l),
         tot: { kcal: round2_(m.kcal), p: round2_(m.p), c: round2_(m.c), l: round2_(m.l) },
         stimati: m.stimati,
-        senza: sg > 0 ? { kcal: savg(m.sk), p: savg(m.sp), c: savg(m.sc), l: savg(m.sl) } : null };
+        senza: sg > 0 ? { kcal: savg(m.sk), p: savg(m.sp), c: savg(m.sc), l: savg(m.sl) } : null,
+        // creatina: media g/giorno (null = mese prima della prima creatina) e totale
+        creatina: m.cr === null || m.cr === undefined ? null : round2_(m.cr), crTot: round2_(m.crTot || 0) };
     }),
   };
 }
@@ -709,10 +720,18 @@ function delete_(id) {
  */
 
 const GIORNO_CONDENSA = 15;
-const MESI_COLS = 17;
+const MESI_COLS = 19;
 const MESI_HEAD = ['Mese', 'Giorni', 'Giorni stimati', 'Kcal/giorno', 'Prot/giorno', 'Carb/giorno', 'Lip/giorno',
   'Kcal/giorno senza stime', 'Prot/giorno senza stime', 'Carb/giorno senza stime', 'Lip/giorno senza stime',
-  'Kcal totali', 'Prot totali', 'Carb totali', 'Lip totali', 'Voci', 'Condensato il'];
+  'Creatina g/giorno', 'Kcal totali', 'Prot totali', 'Carb totali', 'Lip totali', 'Creatina totale g',
+  'Voci', 'Condensato il'];
+// Posizione (da 0) dei dati nelle tre versioni della scheda Mesi:
+// v12 = prima dei giorni stimati, v17 = prima della creatina, v19 = attuale
+const MESI_FMT = {
+  v12: { giorni: 1, tot: 6, n: 10, at: 11 },
+  v17: { giorni: 1, stimati: 2, senza: 7, tot: 11, n: 15, at: 16 },
+  v19: { giorni: 1, stimati: 2, senza: 7, cr: 11, tot: 12, crTot: 16, n: 17, at: 18 },
+};
 const ARCHIVIO_BLOCCO = 400; // righe lette per volta dalla coda dell'Archivio
 
 /** yyyy-MM del primo mese che resta in giorni: prima del 15 il mese scorso, dal 15 quello corrente. */
@@ -744,19 +763,28 @@ function rowMonth_(r) {
  * Totali di un insieme di righe del Diario; contano solo i giorni con kcal > 0.
  * Con ctx (stimeCtx_) conta anche i giorni stimati e tiene a parte i totali dei giorni non stimati
  * (sk, sp, sc, sl), per le medie "senza stime".
+ * Creatina: crTot = grammi del mese; cr = media sui giorni registrati (0 se non presa), contando
+ * dal primo giorno con creatina, o da inizio mese se era già presa nei mesi prima (crPrima).
+ * cr = null se nel periodo non è mai stata presa e non lo era prima.
  */
-function statMese_(rows, ctx) {
+function statMese_(rows, ctx, crPrima) {
   ctx = ctx || stimeCtx_();
   const auto = autoStimati_(rows, ctx);
   const perDay = {};
   rows.forEach(r => {
     if (!r[3]) return;
     const k = cellDate_(r[0]);
-    const d = perDay[k] || (perDay[k] = { kcal: 0, p: 0, c: 0, l: 0, n: 0 });
+    const d = perDay[k] || (perDay[k] = { kcal: 0, p: 0, c: 0, l: 0, n: 0, cr: 0 });
     d.kcal += num_(r[6]); d.p += num_(r[7]); d.c += num_(r[8]); d.l += num_(r[9]); d.n += 1;
+    if (isCreatina_(r[3])) d.cr += num_(r[4]);
   });
-  const t = { giorni: 0, stimati: 0, kcal: 0, p: 0, c: 0, l: 0, n: 0, sk: 0, sp: 0, sc: 0, sl: 0 };
-  Object.keys(perDay).forEach(k => {
+  const t = { giorni: 0, stimati: 0, kcal: 0, p: 0, c: 0, l: 0, n: 0, sk: 0, sp: 0, sc: 0, sl: 0, crTot: 0, cr: null };
+  const keys = Object.keys(perDay).sort();
+  const primoCr = crPrima ? '' : keys.filter(k => perDay[k].cr > 0)[0];
+  const crGiorni = primoCr === undefined ? [] : keys.filter(k => k >= primoCr);
+  crGiorni.forEach(k => { t.crTot += perDay[k].cr; });
+  if (crGiorni.length) t.cr = t.crTot / crGiorni.length;
+  keys.forEach(k => {
     const d = perDay[k];
     t.kcal += d.kcal; t.p += d.p; t.c += d.c; t.l += d.l; t.n += d.n;
     if (!(d.kcal > 0)) return;
@@ -785,30 +813,39 @@ function mesiRows_() {
   const byKey = {};
   if (s && s.getLastRow() > 1) {
     const cols = Math.min(s.getMaxColumns(), MESI_COLS);
-    // scheda creata prima dei giorni stimati: 12 colonne, senza "Giorni stimati" in C
-    const vecchia = String(s.getRange(1, 3).getValue()).trim() === 'Kcal/giorno';
+    const f = MESI_FMT[mesiFormato_(s)];
+    const vuota = v => v === '' || v === null || v === undefined;
     s.getRange(2, 1, s.getLastRow() - 1, cols).getValues().forEach(r => {
       const k = cellMonth_(r[0]);
       if (!k) return;
-      let m;
-      if (vecchia) {
-        m = { giorni: num_(r[1]), stimati: 0, kcal: num_(r[6]), p: num_(r[7]), c: num_(r[8]), l: num_(r[9]),
-          n: num_(r[10]), at: r[11] };
-      } else {
-        m = { giorni: num_(r[1]), stimati: num_(r[2]), kcal: num_(r[11]), p: num_(r[12]), c: num_(r[13]), l: num_(r[14]),
-          n: num_(r[15]), at: r[16] };
-      }
+      const m = { giorni: num_(r[f.giorni]), stimati: f.stimati ? num_(r[f.stimati]) : 0,
+        kcal: num_(r[f.tot]), p: num_(r[f.tot + 1]), c: num_(r[f.tot + 2]), l: num_(r[f.tot + 3]),
+        n: num_(r[f.n]), at: r[f.at],
+        cr: f.cr && !vuota(r[f.cr]) ? num_(r[f.cr]) : null, crTot: f.crTot ? num_(r[f.crTot]) : 0 };
       // totali dei giorni non stimati, dalle medie "senza stime" (vuote = nessun giorno stimato)
       const sg = m.giorni - m.stimati;
-      const senza = !vecchia && r[7] !== '' && r[7] !== null && r[7] !== undefined;
-      m.sk = senza ? num_(r[7]) * sg : m.stimati ? 0 : m.kcal;
-      m.sp = senza ? num_(r[8]) * sg : m.stimati ? 0 : m.p;
-      m.sc = senza ? num_(r[9]) * sg : m.stimati ? 0 : m.c;
-      m.sl = senza ? num_(r[10]) * sg : m.stimati ? 0 : m.l;
+      const senza = f.senza && !vuota(r[f.senza]);
+      m.sk = senza ? num_(r[f.senza]) * sg : m.stimati ? 0 : m.kcal;
+      m.sp = senza ? num_(r[f.senza + 1]) * sg : m.stimati ? 0 : m.p;
+      m.sc = senza ? num_(r[f.senza + 2]) * sg : m.stimati ? 0 : m.c;
+      m.sl = senza ? num_(r[f.senza + 3]) * sg : m.stimati ? 0 : m.l;
       byKey[k] = m;
     });
   }
   return { sheet: s, byKey: byKey };
+}
+
+/** Versione della scheda Mesi dalle intestazioni: 'v12', 'v17' o 'v19' (attuale). */
+function mesiFormato_(s) {
+  const head = s.getRange(1, 1, 1, Math.min(s.getMaxColumns(), MESI_COLS)).getValues()[0].map(v => String(v).trim());
+  if (head[2] === 'Kcal/giorno') return 'v12';
+  if (head[11] === 'Kcal totali') return 'v17';
+  return 'v19';
+}
+
+/** true se la creatina era già presa in un mese condensato prima di k. */
+function crPrima_(byKey, k) {
+  return Object.keys(byKey).some(j => j < k && byKey[j].crTot > 0);
 }
 
 /** Riscrive la scheda Mesi (dal più recente), creandola se manca. */
@@ -823,9 +860,10 @@ function scriviMesi_(byKey) {
     return [new Date(Number(k.slice(0, 4)), Number(k.slice(5, 7)) - 1, 1), m.giorni, m.stimati || 0,
       avg(m.kcal), avg(m.p), avg(m.c), avg(m.l),
       savg(m.sk), savg(m.sp), savg(m.sc), savg(m.sl),
-      round2_(m.kcal), round2_(m.p), round2_(m.c), round2_(m.l), m.n, m.at || ''];
+      m.cr === null || m.cr === undefined ? '' : round2_(m.cr),
+      round2_(m.kcal), round2_(m.p), round2_(m.c), round2_(m.l), round2_(m.crTot || 0), m.n, m.at || ''];
   });
-  // scheda vecchia (12 colonne): la porto al nuovo formato
+  // scheda vecchia (12 o 17 colonne): la porto al nuovo formato
   if (s.getMaxColumns() < MESI_COLS) s.insertColumnsAfter(s.getMaxColumns(), MESI_COLS - s.getMaxColumns());
   intestaMesi_(s);
   const need = 1 + Math.max(rows.length, 1); // intestazione + righe (almeno una)
@@ -854,7 +892,7 @@ function intestaMesi_(s) {
     .setFontColor('#ffffff').setFontWeight('bold').setBackground('#24292f')
     .setHorizontalAlignment('center').setVerticalAlignment('middle').setWrap(true);
   s.setRowHeight(1, 48);
-  [130, 64, 72, 92, 92, 92, 92, 100, 100, 100, 100, 96, 96, 96, 96, 64, 130].forEach((w, i) => s.setColumnWidth(i + 1, w));
+  [130, 64, 72, 92, 92, 92, 92, 100, 100, 100, 100, 92, 96, 96, 96, 96, 92, 64, 130].forEach((w, i) => s.setColumnWidth(i + 1, w));
 }
 
 /** Stile Primer chiaro: righe alterne, bordi tenui, formati dei numeri. */
@@ -873,10 +911,12 @@ function stileMesi_(s, need) {
   s.getRange(2, 5, n, 3).setNumberFormat('#,##0.0');
   s.getRange(2, 8, n, 1).setNumberFormat('#,##0').setFontWeight('bold').setFontColor('#1a7f37');
   s.getRange(2, 9, n, 3).setNumberFormat('#,##0.0');
-  s.getRange(2, 12, n, 1).setNumberFormat('#,##0');
-  s.getRange(2, 13, n, 3).setNumberFormat('#,##0.0');
-  s.getRange(2, 16, n, 1).setNumberFormat('0').setHorizontalAlignment('center');
-  s.getRange(2, 17, n, 1).setNumberFormat('dd/mm/yyyy hh:mm').setHorizontalAlignment('center');
+  s.getRange(2, 12, n, 1).setNumberFormat('0.0" g"').setFontWeight('bold').setFontColor('#8250df').setHorizontalAlignment('center');
+  s.getRange(2, 13, n, 1).setNumberFormat('#,##0');
+  s.getRange(2, 14, n, 3).setNumberFormat('#,##0.0');
+  s.getRange(2, 17, n, 1).setNumberFormat('#,##0" g"').setHorizontalAlignment('center');
+  s.getRange(2, 18, n, 1).setNumberFormat('0').setHorizontalAlignment('center');
+  s.getRange(2, 19, n, 1).setNumberFormat('dd/mm/yyyy hh:mm').setHorizontalAlignment('center');
 }
 
 /** Scheda Archivio: copia vuota del Diario (stesse colonne, bande, formati e convalide). */
@@ -924,7 +964,7 @@ function ricalcolaMese_(k) {
   const rows = senzaDoppioni_(
     diarioRows_().rows.filter(r => rowMonth_(r) === k),
     archivioRows_().rows.filter(r => rowMonth_(r) === k));
-  const st = statMese_(rows, stimeCtx_());
+  const st = statMese_(rows, stimeCtx_(), crPrima_(mesi.byKey, k));
   st.at = new Date();
   mesi.byKey[k] = st;
   scriviMesi_(mesi.byKey);
@@ -976,7 +1016,8 @@ function condensa_(now, prova) {
   const archRows = keys.some(k => mesi.byKey[k]) ? archivioRows_().rows : [];
   const ctx = stimeCtx_();
   keys.forEach(k => {
-    const st = statMese_(senzaDoppioni_(gruppi[k].map(i => d.rows[i]), archRows.filter(r => rowMonth_(r) === k)), ctx);
+    const st = statMese_(senzaDoppioni_(gruppi[k].map(i => d.rows[i]), archRows.filter(r => rowMonth_(r) === k)), ctx,
+      crPrima_(mesi.byKey, k));
     st.at = now;
     mesi.byKey[k] = st;
   });
