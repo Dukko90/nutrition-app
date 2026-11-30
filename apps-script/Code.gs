@@ -138,6 +138,8 @@ function handle_(req) {
         return json_({ ok: true, food: withLock_(() => addFood_(req.food || {})) });
       case 'setGoals':
         return json_({ ok: true, obiettivi: withLock_(() => setGoals_(req.obiettivi || {})) });
+      case 'setPasti':
+        return json_(Object.assign({ ok: true }, withLock_(() => setPasti_(req.pasti, req.mappa))));
       case 'setTemplate':
         return json_({ ok: true, template: withLock_(() => setTemplate_(req.items || [])) });
       case 'updateFood':
@@ -327,13 +329,8 @@ function bootstrap_() {
   // obiettivi: colonna C = minimo, D = massimo (vuoto = nessun limite)
   const lim = v => (v === '' || v === null ? null : num_(v));
   const goals = imp.getRange('C3:D6').getValues().map(r => ({ min: lim(r[0]), max: lim(r[1]) }));
-  const pasti = imp.getRange('B9:B14').getValues().map(r => String(r[0] || '').trim()).filter(Boolean);
-  const pLast = imp.getLastRow();
-  const preferiti = pLast >= 4
-    ? imp.getRange(4, 6, pLast - 3, 3).getValues()
-      .filter(r => r[0] && r[1])
-      .map(r => ({ pasto: String(r[0]).trim(), alimento: String(r[1]).trim(), quantita: num_(r[2]) || null }))
-    : [];
+  const pasti = pastiFoglio_(imp);
+  const preferiti = preferiti_(imp);
   // ingredienti di ogni ricetta, per il pannello "Modifica ricetta" dell'app
   const ingr = ingredienti_();
   cat.foods.forEach(f => { if (f.tipo === 'ricetta') f.ingredienti = ingr[key_(f.nome)] || []; });
@@ -461,6 +458,236 @@ function setTemplate_(items) {
   if (old) imp.getRange(4, TPL_COL, old, 3).clearContent();
   if (rows.length) imp.getRange(4, TPL_COL, rows.length, 3).setValues(rows);
   return template_(imp);
+}
+
+/* ------------------------------------------------------------------ */
+/* Pasti (Impostazioni B9 in giù)                                      */
+/* ------------------------------------------------------------------ */
+/*
+ * I pasti stanno in Impostazioni B dalla riga 9, uno sotto l'altro senza righe vuote;
+ * sotto, dopo una riga vuota, le note della scheda. Dall'app si possono aggiungere,
+ * rinominare, eliminare e riordinare (azione setPasti): la rinomina e l'eliminazione
+ * cambiano il pasto anche nelle voci del Diario e dell'Archivio, negli abituali (F) e nel template (J).
+ */
+const PASTI_RIGA = 9;
+const MAX_PASTI = 12;
+const DASH = { NOME: 'Dashboard', PASTI_RIGA: 12 }; // Dashboard: tabella "Per pasto" da B12 (B nome, C:F valori)
+
+/** Pasti dal foglio: le celle piene da B9 in giù, fino alla prima vuota. */
+function pastiFoglio_(imp) {
+  imp = imp || sheet_(SH.IMPOSTAZIONI);
+  const vals = imp.getRange(PASTI_RIGA, 2, MAX_PASTI, 1).getValues();
+  const out = [];
+  for (let i = 0; i < vals.length; i++) {
+    const p = String(vals[i][0] || '').trim();
+    if (!p) break;
+    out.push(p);
+  }
+  return out;
+}
+
+/**
+ * setPasti: pasti = elenco nell'ordine voluto; mappa = [{ da, a }] per i pasti rinominati
+ * (da = nome vecchio, a = nome nuovo) o eliminati (a = pasto in cui passano le loro voci).
+ * Restituisce pasti, template, preferiti e quante voci del diario hanno cambiato pasto.
+ */
+function setPasti_(pasti, mappa) {
+  if (!Array.isArray(pasti)) throw new Error('Elenco dei pasti mancante');
+  const nomi = pasti.map(p => nome_(p));
+  if (!nomi.length) throw new Error('Serve almeno un pasto');
+  if (nomi.length > MAX_PASTI) throw new Error('Al massimo ' + MAX_PASTI + ' pasti');
+  const visti = {};
+  nomi.forEach(n => {
+    if (n.length > 40) throw new Error('Nome troppo lungo: ' + n);
+    if (visti[key_(n)]) throw new Error('Pasto ripetuto: ' + n);
+    visti[key_(n)] = n;
+  });
+  // da chiave del nome vecchio al nome nuovo (sempre uno dei pasti dell'elenco)
+  const m = {};
+  (Array.isArray(mappa) ? mappa : []).forEach(x => {
+    if (!x || !String(x.da || '').trim()) return;
+    const a = visti[key_(x.a)];
+    if (!a) throw new Error('Pasto di destinazione non valido: ' + x.a);
+    if (String(x.da).trim() !== a) m[key_(x.da)] = a; // anche solo maiuscole diverse
+  });
+  const imp = sheet_(SH.IMPOSTAZIONI);
+  let voci = 0;
+  if (Object.keys(m).length) {
+    voci += pastiVoci_(sheet_(SH.DIARIO), m);
+    voci += pastiVoci_(archivio_(false), m);
+    pastiImpostazioni_(imp, m);
+  }
+  scriviPasti_(imp, nomi);
+  convalidaPasti_(imp, nomi.length);
+  dashboardPasti_(nomi.length);
+  return { pasti: pastiFoglio_(imp), template: template_(imp), preferiti: preferiti_(imp), voci: voci };
+}
+
+/**
+ * Cambia il pasto delle voci di una scheda (Diario o Archivio) secondo la mappa.
+ * Se il pasto di arrivo aveva già voci quel giorno, quelle spostate vanno in fondo (colonna Ordine).
+ * Restituisce quante voci ha cambiato.
+ */
+function pastiVoci_(s, m) {
+  if (!s || s.getLastRow() < 2) return 0;
+  const n = s.getLastRow() - 1;
+  const rows = s.getRange(2, 1, n, DIARIO_COLS).getValues();
+  const ordNum = v => (v === '' || v === null || v === undefined ? null : num_(v));
+  // per ogni giorno e pasto di arrivo: l'ordine più alto tra le voci che restano dove sono
+  const base = {};
+  const spostate = [];
+  rows.forEach((r, i) => {
+    if (!String(r[3] || '').trim()) return;
+    const k = key_(r[2]);
+    const g = cellDate_(r[0]);
+    if (Object.prototype.hasOwnProperty.call(m, k)) { spostate.push(i); return; }
+    const kk = g + '|' + k;
+    const o = ordNum(r[13]);
+    const b = base[kk] || (base[kk] = { max: -1, n: 0 });
+    b.n++;
+    if (o !== null && o > b.max) b.max = o;
+  });
+  if (!spostate.length) return 0;
+  // le spostate, nel loro ordine di prima, dopo l'ultima voce del pasto di arrivo
+  spostate.sort((x, y) => {
+    const a = rows[x], b = rows[y];
+    const ka = cellDate_(a[0]) + '|' + key_(a[2]), kb = cellDate_(b[0]) + '|' + key_(b[2]);
+    if (ka !== kb) return ka < kb ? -1 : 1;
+    const oa = ordNum(a[13]), ob = ordNum(b[13]);
+    return ((oa === null ? x : oa) - (ob === null ? y : ob)) || (x - y);
+  });
+  const next = {};
+  spostate.forEach(i => {
+    const r = rows[i];
+    const nuovo = m[key_(r[2])];
+    const kk = cellDate_(r[0]) + '|' + key_(nuovo);
+    const b = base[kk];
+    if (b) {
+      if (next[kk] === undefined) next[kk] = Math.max(b.max, b.n - 1) + 1;
+      r[13] = next[kk]++;
+    }
+    r[2] = nuovo;
+  });
+  s.getRange(2, 3, n, 1).setValues(rows.map(r => [txt_(r[2])]));
+  s.getRange(2, 14, n, 1).setValues(rows.map(r => [r[13] === undefined || r[13] === null ? '' : r[13]]));
+  return spostate.length;
+}
+
+/** Abituali (F) e template (J): pasti rinominati; le voci di un pasto eliminato vanno in fondo a quello di arrivo. */
+function pastiImpostazioni_(imp, m) {
+  const last = imp.getLastRow();
+  if (last >= 4) {
+    const pref = imp.getRange(4, 6, last - 3, 1).getValues();
+    let cambiati = false;
+    pref.forEach(r => {
+      const k = key_(r[0]);
+      if (String(r[0]).trim() && Object.prototype.hasOwnProperty.call(m, k)) { r[0] = m[k]; cambiati = true; }
+    });
+    if (cambiati) imp.getRange(4, 6, last - 3, 1).setValues(pref.map(r => [txt_(r[0])]));
+  }
+  const tpl = template_(imp);
+  if (tpl.some(t => Object.prototype.hasOwnProperty.call(m, key_(t.pasto)))) setTemplate_(templateMappato_(tpl, m));
+}
+
+/**
+ * Template con i pasti cambiati. Un pasto solo rinominato resta dov'era; le voci che arrivano
+ * in un pasto che ha già voci (pasto eliminato) vanno dopo l'ultima di quel pasto. Niente doppioni.
+ */
+function templateMappato_(tpl, m) {
+  const mappato = t => Object.prototype.hasOwnProperty.call(m, key_(t.pasto));
+  const pieni = {}; // pasti che hanno già voci proprie
+  tpl.forEach(t => { if (!mappato(t)) pieni[key_(t.pasto)] = true; });
+  const out = [];
+  const visti = {};
+  const nuovo = t => (mappato(t) ? Object.assign({}, t, { pasto: m[key_(t.pasto)] }) : t);
+  const k = t => key_(t.pasto) + '|' + key_(t.alimento);
+  const arrivo = t => mappato(t) && pieni[key_(m[key_(t.pasto)])];
+  tpl.filter(t => !arrivo(t)).map(nuovo).forEach(t => { if (!visti[k(t)]) { visti[k(t)] = true; out.push(t); } });
+  tpl.filter(arrivo).map(nuovo).forEach(t => {
+    if (visti[k(t)]) return;
+    visti[k(t)] = true;
+    let at = -1;
+    out.forEach((x, i) => { if (key_(x.pasto) === key_(t.pasto)) at = i; });
+    out.splice(at + 1, 0, t);
+  });
+  return out;
+}
+
+/**
+ * Scrive i pasti da B9 in giù con lo stile del primo pasto, poi una riga vuota e le note
+ * che stavano sotto (spostate su o giù secondo quanti pasti ci sono).
+ */
+function scriviPasti_(imp, nomi) {
+  const area = MAX_PASTI + 8;
+  const vals = imp.getRange(PASTI_RIGA, 2, area, 1).getValues().map(r => String(r[0] || '').trim());
+  let i = 0;
+  while (i < vals.length && vals[i]) i++;          // pasti attuali
+  while (i < vals.length && !vals[i]) i++;         // righe vuote
+  const note = [];
+  while (i < vals.length && vals[i]) note.push(vals[i++]);
+  const fine = Math.max(i, nomi.length + 1 + note.length); // righe dell'area da ripulire (da B9)
+  const n = nomi.length;
+  // stile: quello di B9 (sempre un pasto) su tutte le righe dei pasti
+  imp.getRange(PASTI_RIGA, 2).copyFormatToRange(imp, 2, 2, PASTI_RIGA, PASTI_RIGA + n - 1);
+  if (fine > n) imp.getRange(PASTI_RIGA + n, 2, fine - n, 1).clear();
+  imp.getRange(PASTI_RIGA, 2, n, 1).setValues(nomi.map(p => [txt_(p)]));
+  if (note.length) {
+    imp.getRange(PASTI_RIGA + n + 1, 2, note.length, 1).setValues(note.map(t => [txt_(t)]))
+      .setFontFamily('Roboto').setFontSize(9).setFontStyle('italic').setFontColor('#57606a').setBackground('#ffffff');
+  }
+}
+
+/** Menu a tendina dei pasti negli abituali (F) e nel template (J): puntano a B9 fino all'ultimo pasto. */
+function convalidaPasti_(imp, n) {
+  const rows = imp.getMaxRows() - 3;
+  if (rows < 1) return;
+  const elenco = imp.getRange(PASTI_RIGA, 2, n, 1);
+  [6, TPL_COL].forEach(col => {
+    if (col > imp.getMaxColumns()) return;
+    const rng = imp.getRange(4, col, rows, 1);
+    let cambiate = false;
+    const regole = rng.getDataValidations().map(r => {
+      const rule = r[0];
+      if (!rule || rule.getCriteriaType() !== SpreadsheetApp.DataValidationCriteria.VALUE_IN_RANGE) return [rule];
+      cambiate = true;
+      return [rule.copy().requireValueInRange(elenco, true).build()];
+    });
+    if (cambiate) rng.setDataValidations(regole);
+  });
+}
+
+/**
+ * Dashboard, tabella "Per pasto": una riga per pasto. Aggiunge o toglie righe in fondo alla tabella
+ * (copiando l'ultima, così formule SUMIFS e stile restano uguali) e ripunta i nomi a Impostazioni B9, B10...
+ * Se la tabella non è dove me l'aspetto non tocca nulla.
+ */
+function dashboardPasti_(n) {
+  const s = ss_().getSheetByName(DASH.NOME);
+  if (!s) return;
+  const r0 = DASH.PASTI_RIGA;
+  const quante = Math.min(MAX_PASTI + 2, s.getMaxRows() - r0 + 1);
+  if (quante < 1) return;
+  const f = s.getRange(r0, 2, quante, 1).getFormulas();
+  let cur = 0;
+  while (cur < f.length && /^=Impostazioni!\$?B\$?\d+$/i.test(String(f[cur][0]).trim())) cur++;
+  if (!cur || cur === n && f.slice(0, n).every((x, i) => x[0].replace(/\$/g, '') === '=Impostazioni!B' + (PASTI_RIGA + i))) return;
+  if (n > cur) {
+    s.insertRowsAfter(r0 + cur - 1, n - cur);
+    s.getRange(r0 + cur - 1, 2, 1, 5).copyTo(s.getRange(r0 + cur, 2, n - cur, 5));
+  } else if (n < cur) {
+    s.deleteRows(r0 + n, cur - n);
+  }
+  s.getRange(r0, 2, n, 1).setFormulas(Array.from({ length: n }, (_, i) => ['=Impostazioni!$B$' + (PASTI_RIGA + i)]));
+}
+
+/** Abituali (Impostazioni F:H dalla riga 4). */
+function preferiti_(imp) {
+  const last = imp.getLastRow();
+  return last >= 4
+    ? imp.getRange(4, 6, last - 3, 3).getValues()
+      .filter(r => r[0] && r[1])
+      .map(r => ({ pasto: String(r[0]).trim(), alimento: String(r[1]).trim(), quantita: num_(r[2]) || null }))
+    : [];
 }
 
 /* ------------------------------------------------------------------ */

@@ -409,6 +409,34 @@ main > section { max-width: 560px; margin: 0 auto; padding: 12px 12px 96px; }
   font-size: 13px; font-weight: 700; color: var(--text); padding: 7px 10px;
   background: var(--meal-head); border-bottom: 1px solid var(--line);
 }
+/* l'intestazione del pasto è un pulsante: apre il pannello dei pasti */
+button.tpl-meal {
+  display: flex; justify-content: space-between; align-items: center; width: 100%;
+  border: 0; border-bottom: 1px solid var(--line); border-radius: 0; font-family: inherit; text-align: left;
+  cursor: pointer; touch-action: manipulation;
+}
+.tpl-edit { color: var(--muted); font-weight: 400; font-size: 14px; }
+.pm-open { width: 100%; margin-top: 8px; }
+
+/* Pannello dei pasti */
+.pm-list { margin: 8px 0 12px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.pm-row { display: flex; align-items: center; gap: 4px; padding: 6px 8px; }
+.pm-row:nth-child(even) { background-color: var(--zebra); }
+.pm-row + .pm-row { border-top: 1px solid var(--line); }
+.pm-name, .pm-add input {
+  flex: 1; min-width: 0; font: inherit; font-size: 15px; padding: 8px 10px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--card); color: var(--text);
+}
+.pm-row .qb {
+  width: 34px; height: 34px; border-radius: 10px; border: 1px solid var(--line); flex: none;
+  background: var(--chip-bg); color: var(--text); font-size: 16px; line-height: 1; padding: 0; touch-action: manipulation;
+}
+.pm-row .qb:disabled { opacity: .35; }
+.pm-row .qb.del { color: var(--danger); margin-left: 4px; }
+.pm-add { display: flex; gap: 8px; align-items: center; }
+.pm-add .btn { flex: none; width: auto; }
+.pm-target { flex-wrap: wrap; overflow: visible; }
+.pm-name:focus, .pm-add input:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent); }
 .tpl-empty { padding: 6px 8px; font-size: 12px; color: var(--muted); }
 .entry .qb.del { color: var(--muted); margin-left: 6px; }
 

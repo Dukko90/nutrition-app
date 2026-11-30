@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-11-30.1';
+const APP_VERSION = '2026-11-30.2';
 const DAY_START_H = 5; // il giorno del diario cambia alle 5 del mattino (vedi todayStr)
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
@@ -850,9 +850,10 @@ function renderTemplate() {
   if (!box) return;
   const items = state.template.map((t, i) => ({ t, i }));
   // un gruppo per pasto (anche vuoto, così ci si può trascinare dentro una voce)
-  box.innerHTML = !state.template.length ? '' : tplMeals(state.template).map(p => {
+  // tutti i pasti, anche senza voci: si vede com'è fatto il diario e ci si può trascinare dentro una voce
+  box.innerHTML = (state.template.length ? '' : '<p class="muted small">Template vuoto: ogni giorno il diario parte vuoto.</p>') + tplMeals(state.template).map(p => {
     const rows = items.filter(x => x.t.pasto === p);
-    return `<div class="tpl-group" data-meal="${esc(p)}"><div class="tpl-meal">${esc(p)}</div>` + (rows.length ? '' : '<div class="tpl-empty">Vuoto</div>') + rows.map(({ t, i }) => {
+    return `<div class="tpl-group" data-meal="${esc(p)}"><button class="tpl-meal" aria-label="Pasto ${esc(p)}: rinomina, sposta o elimina"><span>${esc(p)}</span><span class="tpl-edit" aria-hidden="true">✎</span></button>` + (rows.length ? '' : '<div class="tpl-empty">Vuoto</div>') + rows.map(({ t, i }) => {
       const food = byName.get(norm(t.alimento));
       const u = food ? food.unita : (t.unita || '');
       const q = Number(t.quantita) || 0;
@@ -865,7 +866,8 @@ function renderTemplate() {
         </div>
         <button class="qb del" aria-label="Togli dal template">×</button></div>`;
     }).join('') + '</div>';
-  }).join('') || '<p class="muted small">Template vuoto: ogni giorno il diario parte vuoto.</p>';
+  }).join('');
+  $$('.tpl-meal', box).forEach(h => { h.onclick = () => openPasti(); });
   $$('.entry.tpl', box).forEach(row => {
     const i = Number(row.dataset.i);
     const t = state.template[i];
@@ -931,6 +933,178 @@ function templateFromDay(date) {
   const prev = state.template;
   setTemplate(items);
   toast(`Template preso dal diario di ${label}: ${items.length} voci`, { label: 'Annulla', fn: () => setTemplate(prev) });
+}
+
+/* ------------------------------------------------------------------ */
+/* Pasti: aggiungere, rinominare, eliminare e riordinare               */
+/* ------------------------------------------------------------------ */
+/*
+ * I pasti stanno nel foglio (Impostazioni B9 in giù). Rinominare o eliminare un pasto cambia anche
+ * le voci già registrate (Diario e Archivio), gli abituali e il template: per questo si fa solo
+ * con la connessione, dopo aver inviato le modifiche in coda, e lo script risponde con il risultato.
+ */
+const MAX_PASTI = 12;
+
+/** Invia il nuovo elenco dei pasti (mappa = [{ da, a }] per rinomine ed eliminazioni) e lo applica al telefono. */
+async function savePasti(pasti, mappa = []) {
+  if (!configured()) { toast('Collega prima il foglio nelle Impostazioni'); return false; }
+  if (!navigator.onLine) { toast('Per cambiare i pasti serve la connessione'); return false; }
+  // le modifiche in coda possono avere i nomi vecchi: prima arrivano al foglio
+  if (state.outbox.length) await flush();
+  if (state.outbox.length) { toast('Ci sono modifiche ancora da inviare al foglio: riprova tra poco'); return false; }
+  try {
+    const data = await api('setPasti', { pasti, mappa });
+    applyPasti(data, mappa);
+    return true;
+  } catch (err) {
+    toast(errText(err, 'Per cambiare i pasti'));
+    return false;
+  }
+}
+
+/** Applica al telefono la risposta di setPasti: elenco, template, abituali e pasto delle voci già caricate. */
+function applyPasti(data, mappa) {
+  const m = new Map(mappa.map(x => [norm(x.da), x.a]));
+  const to = p => (m.has(norm(p)) ? m.get(norm(p)) : p);
+  state.pasti = data.pasti && data.pasti.length ? data.pasti : state.pasti;
+  if (Array.isArray(data.template)) state.template = data.template;
+  if (Array.isArray(data.preferiti)) state.preferiti = data.preferiti;
+  if (m.size) {
+    for (const d of Object.keys(state.days)) {
+      let changed = false;
+      for (const e of state.days[d]) {
+        const n = to(e.pasto);
+        if (n !== e.pasto) { e.pasto = n; changed = true; }
+      }
+      if (changed) dayChanged(d);
+    }
+    // voci vuote del template spostate a mano oggi
+    const gp = store.get('ghostPos', {});
+    if (gp.pos) {
+      const pos = {};
+      for (const [k, p] of Object.entries(gp.pos)) {
+        const i = k.indexOf('|');
+        pos[to(k.slice(0, i)) + k.slice(i)] = { ...p, pasto: to(p.pasto) };
+      }
+      store.set('ghostPos', { ...gp, pos });
+    }
+    store.set('days', state.days);
+  }
+  store.set('pasti', state.pasti);
+  store.set('template', state.template);
+  store.set('preferiti', state.preferiti);
+  // le voci spostate in un altro pasto hanno un ordine nuovo nel foglio
+  if (m.size) loadDay(state.date);
+  render();
+  if (state.view === 'settings') renderTemplate();
+}
+
+/** Nome di pasto valido (o un messaggio d'errore). except = indice del pasto che si sta rinominando. */
+function checkPastoName(nome, except = -1) {
+  if (!nome) return 'Scrivi il nome del pasto';
+  if (/^[=+@]/.test(nome)) return 'Il nome non può cominciare con ' + nome.charAt(0);
+  const i = state.pasti.findIndex(p => norm(p) === norm(nome));
+  if (i >= 0 && i !== except) return `C'è già un pasto ${state.pasti[i]}`;
+  return '';
+}
+
+/** Pannello dei pasti: rinomina (scrivendo nel campo), ↑ ↓ per l'ordine, × per eliminare, + Aggiungi. */
+function openPasti() {
+  const list = state.pasti.slice();
+  openSheet(`
+    <h2>Pasti</h2>
+    <p class="muted small">Nell'ordine del diario. Per rinominare un pasto scrivi nel suo campo: il nome cambia anche nelle voci già registrate, negli abituali e nel template.</p>
+    <div id="pmMain">
+      <div class="pm-list">${list.map((p, i) => `
+        <div class="pm-row" data-i="${i}">
+          <input class="pm-name" value="${esc(p)}" maxlength="40" enterkeyhint="done" autocomplete="off" aria-label="Nome del pasto ${esc(p)}">
+          <button class="qb" data-mv="-1" aria-label="Sposta su"${i ? '' : ' disabled'}>↑</button>
+          <button class="qb" data-mv="1" aria-label="Sposta giù"${i < list.length - 1 ? '' : ' disabled'}>↓</button>
+          <button class="qb del" aria-label="Elimina ${esc(p)}"${list.length > 1 ? '' : ' disabled'}>×</button>
+        </div>`).join('')}
+      </div>
+      ${list.length < MAX_PASTI ? `<div class="pm-add">
+        <input id="pmNew" placeholder="Nuovo pasto" maxlength="40" enterkeyhint="done" autocomplete="off">
+        <button class="btn" id="pmAdd">+ Aggiungi</button>
+      </div>` : `<p class="muted small">Al massimo ${MAX_PASTI} pasti.</p>`}
+    </div>
+    <div id="pmConfirm" hidden></div>
+  `, body => {
+    let busy = false;
+    const lock = on => { busy = on; $$('input, button', body).forEach(el => { if (on) { el.dataset.was = el.disabled ? '1' : ''; el.disabled = true; } else el.disabled = el.dataset.was === '1'; }); };
+    // dopo il salvataggio riapro il pannello aggiornato, se è ancora aperto
+    const run = async (pasti, mappa, msg) => {
+      lock(true);
+      const ok = await savePasti(pasti, mappa);
+      if (ok) toast(msg);
+      if (!$('#sheet').hidden && $('#pmMain')) openPasti();
+    };
+    $$('.pm-row', body).forEach(row => {
+      const i = Number(row.dataset.i);
+      const input = $('.pm-name', row);
+      input.onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); input.blur(); } };
+      input.onchange = () => {
+        if (busy) return;
+        const nome = input.value.trim().replace(/\s+/g, ' ');
+        if (nome === list[i]) { input.value = list[i]; return; }
+        const err = checkPastoName(nome, i);
+        if (err) { toast(err); input.value = list[i]; return; }
+        const next = list.slice();
+        next[i] = nome;
+        run(next, [{ da: list[i], a: nome }], `${list[i]} ora si chiama ${nome}`);
+      };
+      $$('.qb[data-mv]', row).forEach(b => {
+        b.onclick = () => {
+          if (busy) return;
+          const j = i + Number(b.dataset.mv);
+          const next = list.slice();
+          [next[i], next[j]] = [next[j], next[i]];
+          run(next, [], `${list[i]} spostato ${j < i ? 'su' : 'giù'}`);
+        };
+      });
+      $('.qb.del', row).onclick = () => { if (!busy) confirmDelete(i); };
+    });
+    const add = () => {
+      if (busy) return;
+      const inp = $('#pmNew', body);
+      const nome = inp.value.trim().replace(/\s+/g, ' ');
+      const err = checkPastoName(nome);
+      if (err) { toast(err); return; }
+      run([...list, nome], [], `Pasto ${nome} aggiunto`);
+    };
+    if ($('#pmAdd', body)) {
+      $('#pmAdd', body).onclick = add;
+      $('#pmNew', body).onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); add(); } };
+    }
+    // eliminazione: le voci del pasto passano in un altro, scelto qui (di solito quello prima)
+    const confirmDelete = i => {
+      const p = list[i];
+      const others = list.filter((_, k) => k !== i);
+      let target = list[i > 0 ? i - 1 : 1];
+      const box = $('#pmConfirm', body);
+      const draw = () => {
+        box.innerHTML = `
+          <p class="confirm-text"><b>Eliminare ${esc(p)}?</b><br>Le voci di ${esc(p)} già registrate, anche nei giorni passati, e i suoi alimenti del template e degli abituali passano in:</p>
+          <div class="chips pm-target">${others.map(o => `<button class="chip${o === target ? ' on' : ''}" data-p="${esc(o)}">${esc(o)}</button>`).join('')}</div>
+          <div class="row-btns">
+            <button class="btn ghost" id="pmNo">Annulla</button>
+            <button class="btn danger" id="pmYes">Sì, elimina</button>
+          </div>`;
+        $$('.pm-target .chip', box).forEach(c => { c.onclick = () => { target = c.dataset.p; draw(); }; });
+        $('#pmNo', box).onclick = () => { box.hidden = true; $('#pmMain', body).hidden = false; };
+        $('#pmYes', box).onclick = async () => {
+          $('#pmYes', box).textContent = 'Elimino…';
+          lock(true);
+          const ok = await savePasti(others, [{ da: p, a: target }]);
+          if (ok) toast(`${p} eliminato, le sue voci sono in ${target}`);
+          if (!$('#sheet').hidden && $('#pmConfirm')) openPasti();
+        };
+      };
+      draw();
+      $('#pmMain', body).hidden = true;
+      box.hidden = false;
+    };
+  });
 }
 
 async function renderHistory() {
@@ -2117,6 +2291,7 @@ function bind() {
   $('#syncNow').onclick = () => { flush(); loadDay(state.date); };
   $('#tplAdd').onclick = () => openAdd(defaultMeal(), '', addToTemplate);
   $('#tplFromDay').onclick = () => templateFromDay(state.date);
+  $('#tplPasti').onclick = () => openPasti();
 
   window.addEventListener('online', () => { updateSyncDot(); flush(); });
   window.addEventListener('offline', updateSyncDot);
