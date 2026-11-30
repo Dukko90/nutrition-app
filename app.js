@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-11-30.2';
+const APP_VERSION = '2026-11-30.3';
 const DAY_START_H = 5; // il giorno del diario cambia alle 5 del mattino (vedi todayStr)
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
@@ -853,7 +853,7 @@ function renderTemplate() {
   // tutti i pasti, anche senza voci: si vede com'è fatto il diario e ci si può trascinare dentro una voce
   box.innerHTML = (state.template.length ? '' : '<p class="muted small">Template vuoto: ogni giorno il diario parte vuoto.</p>') + tplMeals(state.template).map(p => {
     const rows = items.filter(x => x.t.pasto === p);
-    return `<div class="tpl-group" data-meal="${esc(p)}"><button class="tpl-meal" aria-label="Pasto ${esc(p)}: rinomina, sposta o elimina"><span>${esc(p)}</span><span class="tpl-edit" aria-hidden="true">✎</span></button>` + (rows.length ? '' : '<div class="tpl-empty">Vuoto</div>') + rows.map(({ t, i }) => {
+    return `<div class="tpl-group" data-meal="${esc(p)}"><div class="tpl-meal">${esc(p)}</div>` + (rows.length ? '' : '<div class="tpl-empty">Vuoto</div>') + rows.map(({ t, i }) => {
       const food = byName.get(norm(t.alimento));
       const u = food ? food.unita : (t.unita || '');
       const q = Number(t.quantita) || 0;
@@ -867,7 +867,6 @@ function renderTemplate() {
         <button class="qb del" aria-label="Togli dal template">×</button></div>`;
     }).join('') + '</div>';
   }).join('');
-  $$('.tpl-meal', box).forEach(h => { h.onclick = () => openPasti(); });
   $$('.entry.tpl', box).forEach(row => {
     const i = Number(row.dataset.i);
     const t = state.template[i];
@@ -1008,7 +1007,7 @@ function checkPastoName(nome, except = -1) {
   return '';
 }
 
-/** Pannello dei pasti: rinomina (scrivendo nel campo), ↑ ↓ per l'ordine, × per eliminare, + Aggiungi. */
+/** Pannello dei pasti (pulsante "✎ Gestisci i pasti" sotto il template): rinomina (scrivendo nel campo), ↑ ↓ per l'ordine, × per eliminare, + Aggiungi. */
 function openPasti() {
   const list = state.pasti.slice();
   openSheet(`
