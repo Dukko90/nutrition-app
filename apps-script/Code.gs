@@ -67,16 +67,21 @@ function test() {
 }
 
 /**
- * Da eseguire UNA volta dall'editor: installa il trigger che ogni mattina
- * (tra le 5 e le 6, appena cambiato il giorno del diario) condensa i mesi chiusi.
+ * Da eseguire dall'editor (una volta, e di nuovo quando cambiano i trigger): installa
+ * - condensaMesi ogni mattina tra le 5 e le 6 (appena cambiato il giorno del diario);
+ * - backupFoglio ogni domenica tra le 4 e le 5 (prima della condensazione).
  * Rieseguirla non crea doppioni.
  */
 function installaTrigger() {
+  const gestiti = ['condensaMesi', 'backupFoglio'];
   ScriptApp.getProjectTriggers()
-    .filter(t => t.getHandlerFunction() === 'condensaMesi')
+    .filter(t => gestiti.indexOf(t.getHandlerFunction()) >= 0)
     .forEach(t => ScriptApp.deleteTrigger(t));
   ScriptApp.newTrigger('condensaMesi').timeBased().everyDays(1).atHour(INIZIO_GIORNO_H).inTimezone(TZ).create();
-  Logger.log('Trigger installato: condensaMesi ogni mattina alle ' + INIZIO_GIORNO_H + '.');
+  ScriptApp.newTrigger('backupFoglio').timeBased().onWeekDay(ScriptApp.WeekDay[BACKUP.GIORNO])
+    .atHour(BACKUP.ORA).inTimezone(TZ).create();
+  Logger.log('Trigger installati: condensaMesi ogni mattina alle ' + INIZIO_GIORNO_H +
+    ', backupFoglio ogni domenica alle ' + BACKUP.ORA + '.');
 }
 
 /** Lanciata dal trigger notturno (o a mano): condensa i mesi chiusi, se ce ne sono. */
@@ -86,6 +91,85 @@ function condensaMesi() {
     ? 'Condensati: ' + r.mesi.join(', ') + ' (' + r.righe + ' righe spostate in Archivio)'
     : 'Niente da condensare.');
   return r;
+}
+
+/* ------------------------------------------------------------------ */
+/* Backup settimanale                                                  */
+/* ------------------------------------------------------------------ */
+
+const BACKUP = {
+  CARTELLA: 'Backup Nutrition Panel', // sottocartella creata accanto al foglio (in "[2.2] Dieta")
+  PREFISSO: 'Nutrition Panel 2.0 - backup ', // + data aaaa-mm-gg
+  TENERE: 8,       // copie conservate (circa due mesi); le più vecchie vanno nel cestino di Drive
+  GIORNO: 'SUNDAY', ORA: 4,
+  PROP: 'BACKUP_CARTELLA_ID', // id della cartella, così resta valida anche se la sposti o la rinomini
+};
+
+/**
+ * Lanciata dal trigger della domenica (o a mano): copia l'intero foglio nella cartella di backup
+ * con la data nel nome e tiene solo le ultime BACKUP.TENERE copie.
+ * Una copia rinominata a mano (es. "... - backup 2026-12-06 tienila") non viene mai cestinata.
+ */
+function backupFoglio() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const cartella = cartellaBackup_(ss);
+  const nome = BACKUP.PREFISSO + Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
+  // Aspetta che finisca una scrittura in corso; se il foglio resta occupato copia lo stesso
+  const lock = LockService.getScriptLock();
+  let preso = false;
+  try { lock.waitLock(60000); preso = true; } catch (err) { /* meglio un backup che nessuno */ }
+  let copia;
+  try {
+    SpreadsheetApp.flush();
+    copia = DriveApp.getFileById(ss.getId()).makeCopy(nome, cartella);
+  } finally {
+    if (preso) lock.releaseLock();
+  }
+  const r = ruotaBackup_(cartella, copia, nome);
+  Logger.log('Backup creato: ' + nome + ' (' + copia.getUrl() + '). Copie tenute: ' + r.tenute +
+    (r.cestinate.length ? '; nel cestino: ' + r.cestinate.join(', ') : '') + '.');
+  return { nome, url: copia.getUrl(), cartella: cartella.getUrl(), tenute: r.tenute, cestinate: r.cestinate };
+}
+
+/** La cartella dei backup: quella salvata nelle proprietà, altrimenti la crea accanto al foglio. */
+function cartellaBackup_(ss) {
+  const props = PropertiesService.getScriptProperties();
+  const id = props.getProperty(BACKUP.PROP);
+  if (id) {
+    try {
+      const c = DriveApp.getFolderById(id);
+      if (!c.isTrashed()) return c;
+    } catch (err) { /* cartella cancellata: la ricrea */ }
+  }
+  const padri = DriveApp.getFileById(ss.getId()).getParents();
+  const padre = padri.hasNext() ? padri.next() : DriveApp.getRootFolder();
+  const uguali = padre.getFoldersByName(BACKUP.CARTELLA);
+  const c = uguali.hasNext() ? uguali.next() : padre.createFolder(BACKUP.CARTELLA);
+  props.setProperty(BACKUP.PROP, c.getId());
+  return c;
+}
+
+/**
+ * Tiene le ultime BACKUP.TENERE copie (ordinate per data nel nome) e cestina le altre;
+ * se lo stesso giorno c'era già un backup, quello vecchio va nel cestino.
+ * Tocca solo i file dal nome esatto "PREFISSO aaaa-mm-gg".
+ */
+function ruotaBackup_(cartella, copia, nome) {
+  const re = new RegExp('^' + BACKUP.PREFISSO.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\d{4}-\\d{2}-\\d{2}$');
+  const altre = [];
+  const it = cartella.getFilesByType(MimeType.GOOGLE_SHEETS);
+  while (it.hasNext()) {
+    const f = it.next();
+    if (f.getId() !== copia.getId() && re.test(f.getName())) altre.push(f);
+  }
+  const cestinate = [];
+  const via = f => { f.setTrashed(true); cestinate.push(f.getName()); };
+  altre.filter(f => f.getName() === nome).forEach(via);
+  altre.filter(f => f.getName() !== nome)
+    .sort((a, b) => (a.getName() < b.getName() ? 1 : -1))
+    .slice(BACKUP.TENERE - 1)
+    .forEach(via);
+  return { tenute: Math.min(altre.length - cestinate.length + 1, BACKUP.TENERE), cestinate };
 }
 
 /** Mostra cosa farebbe condensaMesi() senza scrivere nulla nel foglio. */

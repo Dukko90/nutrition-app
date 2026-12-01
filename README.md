@@ -36,7 +36,7 @@ Per aggiungere una ricetta: dall'app (**Ricettario → + Ricetta**), oppure a ma
 3. Nelle **Impostazioni progetto** (icona ingranaggio) imposta il fuso orario *Europe/Rome* (oppure spunta "Mostra file manifest appsscript.json" e incolla [`apps-script/appsscript.json`](apps-script/appsscript.json)).
 4. Torna all'editor, scegli la funzione **`setup`** in alto e premi **Esegui**. Autorizza l'accesso al foglio. Nel log compare `TOKEN: ...`: copialo.
 5. (Facoltativo) Esegui **`test`**: il log deve mostrare il numero di alimenti e ricette.
-6. Scegli la funzione **`installaTrigger`** e premi **Esegui** (va fatto una volta sola): installa il trigger che ogni mattina condensa i mesi chiusi (vedi *Storico*).
+6. Scegli la funzione **`installaTrigger`** e premi **Esegui** (va fatto una volta sola): installa il trigger che ogni mattina condensa i mesi chiusi (vedi *Storico*) e quello del backup della domenica (vedi *Backup*). Se la esegui di nuovo non crea doppioni.
 7. **Esegui il deployment → Nuovo deployment** → tipo **Applicazione web**:
    - Esegui come: **Me**
    - Chi ha accesso: **Chiunque**
@@ -99,6 +99,14 @@ Per cene, cenoni e feste in cui non riesci a segnare tutto:
   - **cosa muove il tuo peso**: correlazione tra le medie della settimana (kcal, carboidrati, proteine g/kg, saturi) e la variazione della tendenza nella stessa settimana e in quella dopo, da 4 settimane complete in su;
   - una **lettura** di peso e vita insieme (ricomposizione, muscolo o acqua, grasso) quando ci sono misure della vita distanti almeno 3 settimane.
 - Dall'editor: **`anteprimaCondensazione`** mostra nel log cosa verrebbe condensato senza toccare il foglio; **`condensaMesi`** la esegue subito.
+
+## Backup
+
+- Ogni **domenica tra le 4 e le 5** il trigger `backupFoglio` fa una copia completa del foglio (tutte le schede, formule e grafici) nella cartella **Backup Nutrition Panel**, creata dallo script accanto al foglio in *[2.2] Dieta*. Il nome è `Nutrition Panel 2.0 - backup aaaa-mm-gg`.
+- Restano le ultime **8 copie** (circa due mesi): le più vecchie vanno nel cestino di Drive, da cui si recuperano per 30 giorni. Per tenere una copia per sempre rinominala (es. aggiungi "tienila" in fondo): lo script tocca solo i nomi esatti.
+- La cartella si può spostare o rinominare: lo script la ritrova dall'id salvato nelle proprietà (`BACKUP_CARTELLA_ID`). Se la cancelli, al backup dopo ne crea una nuova accanto al foglio.
+- Dall'editor: **`backupFoglio`** fa subito un backup (una seconda copia nello stesso giorno sostituisce la prima). Il trigger richiede l'accesso a Google Drive, che l'editor chiede di autorizzare la prima volta.
+- Per ripristinare: apri la copia, controlla che sia quella giusta e usala al posto dell'originale (oppure copia le schede che ti servono). Le copie contengono anche una copia dello script, ma senza trigger né deployment: non fanno nulla da sole.
 
 ## Aggiornare il backend
 
