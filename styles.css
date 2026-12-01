@@ -487,3 +487,65 @@ input[type=search]::-webkit-search-cancel-button {
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 3l10 10M13 3L3 13' stroke='black' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat;
           mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 3l10 10M13 3L3 13' stroke='black' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat;
 }
+
+/* Peso: riga nel diario (sotto il riepilogo) */
+.weigh {
+  display: flex; flex-direction: column; gap: 1px; width: 100%;
+  margin: 0 0 10px; padding: 9px 12px; border-radius: 10px; font: inherit; text-align: left;
+  border: 1px dashed var(--line); background: transparent; color: var(--muted); font-size: 13px;
+  touch-action: manipulation;
+}
+.weigh .wg-main { font-weight: 600; }
+.weigh .wg-sub { font-size: 12px; opacity: .9; }
+.weigh.on { border: 1px solid var(--line); background: var(--card); color: var(--text); }
+.weigh.on .wg-main { font-size: 15px; }
+.weigh.on .wg-sub { color: var(--muted); }
+.pv-hint { margin: -6px 0 10px; }
+.pn-chips { margin-top: 8px; }
+
+/* Peso: card dello Storico */
+.pz-tiles { grid-template-columns: repeat(3, 1fr); margin-bottom: 12px; }
+.pz-mant { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; background: var(--accent-soft); }
+.pz-mant.off { background: transparent; border-style: dashed; }
+.pz-mant-k { font-size: 12px; color: var(--muted); font-weight: 600; }
+.pz-mant-v { font-size: 26px; font-weight: 700; color: var(--text); margin: 2px 0 4px; }
+.pz-mant p { margin: 4px 0 0; }
+.pz-targets { color: var(--text); }
+.pz-read { font-size: 13px; margin: 0 0 12px; }
+.pz-chart { margin: 4px 0 10px; overflow: hidden; }
+.pz-chart svg { display: block; max-width: 100%; height: auto; }
+.pz-sub { font-size: 12px; color: var(--muted); font-weight: 600; margin-bottom: 2px; }
+.pz-legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.pz-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.lg-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); opacity: .7; display: inline-block; }
+.lg-dot.flag { background: transparent; border: 2px solid var(--warn); opacity: 1; width: 9px; height: 9px; }
+.lg-line { width: 16px; height: 2px; border-radius: 1px; background: var(--accent); display: inline-block; }
+.pz-chart .grid { stroke: var(--line); stroke-width: 1; opacity: .7; }
+.pz-chart .ax { fill: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.pz-chart .pz-raw { fill: var(--muted); fill-opacity: .55; stroke: var(--card); stroke-width: 1; }
+.pz-chart .pz-raw.flag { fill: var(--card); fill-opacity: 1; stroke: var(--warn); stroke-width: 2; }
+.pz-chart .pz-trend { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.pz-chart polyline.pz-vita { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; }
+.pz-chart circle.pz-vita { fill: var(--accent); stroke: var(--card); stroke-width: 2; }
+.pz-chart .bar { fill: var(--accent); }
+.pz-chart .bar.ok { fill: var(--success); }
+.pz-chart .bar.under { fill: var(--warn); }
+.pz-chart .bar.over { fill: var(--danger); }
+.pz-chart .bar.est { fill-opacity: .35; }
+.pz-chart .bar.out { fill-opacity: .2; }
+.pz-h3 { font-size: 14px; margin: 16px 0 8px; color: var(--text); }
+.pz-scroll { overflow-x: auto; margin: 0 -16px; padding: 0 16px; -webkit-overflow-scrolling: touch; }
+.pz-table, .pz-corr { border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.pz-table { min-width: 100%; white-space: nowrap; }
+.pz-table th, .pz-table td, .pz-corr th, .pz-corr td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: right; }
+.pz-table thead th, .pz-corr thead th { font-size: 11px; color: var(--muted); font-weight: 600; }
+.pz-table tbody th { text-align: left; font-weight: 600; position: sticky; left: 0; background: var(--card); }
+.pz-table tbody tr:nth-child(even) th, .pz-table tbody tr:nth-child(even) td { background: var(--zebra); }
+.pz-table tbody th small { display: block; font-size: 11px; color: var(--muted); font-weight: 400; }
+.pz-table thead th:first-child { text-align: left; }
+.pz-flag { color: var(--warn); }
+.pz-corr { width: 100%; margin-bottom: 8px; }
+.pz-corr tbody th { text-align: left; font-weight: 600; }
+.pz-corr td .muted { font-size: 11px; }
+.list .li .pz-txt { display: block; font-size: 11px; color: var(--muted); font-weight: 600; text-align: right; }
+.pz-chart .goal-band { fill: var(--accent-soft); }
