@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-12-01.1';
+const APP_VERSION = '2026-12-01.2';
 const DAY_START_H = 5; // il giorno del diario cambia alle 5 del mattino (vedi todayStr)
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
@@ -65,7 +65,8 @@ const state = {
   cfg: store.get('cfg', { url: '', token: '' }),
   foods: store.get('foods', []),
   pasti: store.get('pasti', DEFAULT_PASTI),
-  preferiti: store.get('preferiti', []),
+  preferiti: store.get('preferiti', []),  // abituali fissati a mano nel foglio (Impostazioni F:H)
+  usati: store.get('usati', {}),          // abituali automatici dal foglio: { pasto: [{ alimento, quantita, giorni }] }
   obiettivi: normGoals(store.get('obiettivi', {})),
   days: store.get('days', {}),          // { 'YYYY-MM-DD': [entry, ...] } dal server
   outbox: store.get('outbox', []),      // operazioni in attesa
@@ -550,6 +551,7 @@ async function loadCatalog(showToast = false) {
     }
     state.pasti = data.pasti.length ? data.pasti : DEFAULT_PASTI;
     state.preferiti = data.preferiti;
+    if (data.usati && typeof data.usati === 'object') state.usati = data.usati; // gli script vecchi non li mandano
     state.obiettivi = normGoals(data.obiettivi);
     if (data.giorniStimati && typeof data.giorniStimati === 'object') {
       // giorni segnati a mano nel foglio, più le scelte ancora in coda
@@ -565,6 +567,7 @@ async function loadCatalog(showToast = false) {
     store.set('foods', state.foods);
     store.set('pasti', state.pasti);
     store.set('preferiti', state.preferiti);
+    store.set('usati', state.usati);
     store.set('obiettivi', state.obiettivi);
     // il template del foglio vince, salvo una modifica ancora in coda
     if (Array.isArray(data.template) && !state.outbox.some(o => o.type === 'template')) {
@@ -980,6 +983,14 @@ function applyPasti(data, mappa) {
   if (Array.isArray(data.template)) state.template = data.template;
   if (Array.isArray(data.preferiti)) state.preferiti = data.preferiti;
   if (m.size) {
+    // abituali automatici: stessi alimenti sotto il nome nuovo del pasto (al prossimo avvio li ricalcola il foglio)
+    const usati = {};
+    for (const [p, list] of Object.entries(state.usati)) {
+      const n = to(p);
+      if (state.pasti.includes(n)) usati[n] = (usati[n] || []).concat(list);
+    }
+    state.usati = usati;
+    store.set('usati', usati);
     for (const d of Object.keys(state.days)) {
       let changed = false;
       for (const e of state.days[d]) {
@@ -2003,7 +2014,7 @@ function openAdd(pasto = defaultMeal(), presetQuery = '', onPick = null) {
     const q = $('#q', body);
     const draw = () => {
       $$('#mealChips .chip', body).forEach(c => c.classList.toggle('on', c.dataset.p === meal));
-      const favs = state.preferiti.filter(f => f.pasto === meal && byName.has(norm(f.alimento)));
+      const favs = abituali(meal, Boolean(onPick));
       $('#favs', body).innerHTML = favs.length && !q.value
         ? `<div class="sec-label">Abituali per ${esc(meal)}</div><div class="chips">${favs.map(f =>
           `<button class="chip fav" data-n="${esc(f.alimento)}" data-q="${f.quantita || ''}">${esc(f.alimento)}${f.quantita ? ' · ' + fmt(f.quantita) : ''}</button>`).join('')}</div>`
@@ -2050,6 +2061,34 @@ function openAdd(pasto = defaultMeal(), presetQuery = '', onPick = null) {
     $('#scanBtn', body).onclick = () => openScanner(meal);
     draw();
   });
+}
+
+/**
+ * Abituali per un pasto: prima i più usati in quel pasto negli ultimi 30 giorni (calcolati dal foglio),
+ * poi quelli fissati a mano in Impostazioni F:H, fino a ABITUALI_MAX.
+ * Mai alimenti già presenti nel pasto: voci del giorno aperto e voci vuote del template;
+ * nel template (inTemplate) quelli già nel template di quel pasto.
+ */
+const ABITUALI_MAX = 8;
+function abituali(meal, inTemplate = false) {
+  const gia = new Set();
+  if (inTemplate) {
+    state.template.forEach(t => { if (t.pasto === meal) gia.add(norm(t.alimento)); });
+  } else {
+    const entries = entriesFor(state.date);
+    entries.forEach(e => { if (e.pasto === meal) gia.add(norm(e.alimento)); });
+    templateFor(state.date, entries).forEach(g => { if (g.pasto === meal) gia.add(norm(g.alimento)); });
+  }
+  const out = [];
+  const add = (nome, quantita) => {
+    const food = byName.get(norm(nome));
+    if (!food || gia.has(norm(food.nome)) || isStima(food) || out.length >= ABITUALI_MAX) return;
+    gia.add(norm(food.nome));
+    out.push({ alimento: food.nome, quantita: Number(quantita) > 0 ? Number(quantita) : null });
+  };
+  (state.usati[meal] || []).forEach(u => add(u.alimento, u.quantita));
+  state.preferiti.forEach(f => { if (f.pasto === meal) add(f.alimento, f.quantita); });
+  return out;
 }
 
 function results(query, create = true) {
@@ -2646,11 +2685,13 @@ function renameFoodLocal(old, nuovo) {
   }
   state.template.forEach(t => { if (same(t.alimento)) t.alimento = nuovo; });
   state.preferiti.forEach(p => { if (same(p.alimento)) p.alimento = nuovo; });
+  Object.values(state.usati).forEach(list => list.forEach(u => { if (same(u.alimento)) u.alimento = nuovo; }));
   state.recent = state.recent.map(n => (same(n) ? nuovo : n));
   store.set('days', state.days);
   store.set('template', state.template);
   store.set('preferiti', state.preferiti);
   store.set('recent', state.recent);
+  store.set('usati', state.usati);
   saveOutbox();
 }
 

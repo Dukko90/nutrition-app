@@ -431,6 +431,7 @@ function bootstrap_() {
     template: template_(imp),
     giorniStimati: segnati_(imp),
     pesi: pesi_(),
+    usati: usati_(cat),
   };
 }
 
@@ -778,6 +779,69 @@ function preferiti_(imp) {
       .filter(r => r[0] && r[1])
       .map(r => ({ pasto: String(r[0]).trim(), alimento: String(r[1]).trim(), quantita: num_(r[2]) || null }))
     : [];
+}
+
+/**
+ * Abituali automatici: per ogni pasto gli alimenti usati in più giorni diversi
+ * negli ultimi USATI.GIORNI giorni (Diario, più la coda dell'Archivio se il Diario
+ * non arriva così indietro). Voci a 0 e stime escluse; la quantità è quella usata
+ * più spesso (a parità, la più recente). L'app toglie quelli già nel pasto e ne mostra USATI.MOSTRATI.
+ * Risultato: { pasto: [{ alimento, quantita, giorni }] }, dal più usato.
+ */
+const USATI = { GIORNI: 30, MIN_GIORNI: 2, MAX: 20 };
+
+function usati_(cat, now) {
+  cat = cat || catalog_();
+  const oggi = parseDate_(oggi_(now));
+  const dal = fmtDate_(new Date(oggi.getFullYear(), oggi.getMonth(), oggi.getDate() - USATI.GIORNI + 1));
+  const s = sheet_(SH.DIARIO);
+  const last = s.getLastRow();
+  let rows = last > 1 ? s.getRange(2, 1, last - 1, DIARIO_COLS).getValues() : [];
+  let primo = '';
+  rows.forEach(r => { const k = cellDate_(r[0]); if (k && (!primo || k < primo)) primo = k; });
+  // dopo la condensazione il Diario parte dall'inizio del mese: il resto è in fondo all'Archivio
+  if (!primo || primo > dal) rows = senzaDoppioni_(rows, archivioDal_(dal));
+
+  const stat = {}; // pasto|chiave -> { pasto, food, giorni: {}, qta: {}, ultimo }
+  rows.forEach(r => {
+    const data = cellDate_(r[0]);
+    const pasto = String(r[2] || '').trim();
+    const q = num_(r[4]);
+    if (!data || data < dal || !pasto || !r[3] || !(q > 0)) return;
+    const food = cat.byName[key_(r[3])];
+    if (!food || key_(food.categoria) === STIME_CAT) return;
+    const k = pasto + '|' + key_(food.nome);
+    const t = stat[k] || (stat[k] = { pasto: pasto, food: food, giorni: {}, qta: {}, ultimo: '' });
+    t.giorni[data] = true;
+    if (data > t.ultimo) t.ultimo = data;
+    // la quantità abituale vale solo se la voce ha ancora l'unità del catalogo
+    if (String(r[5] || '').trim() === food.unita) {
+      const qq = t.qta[q] || (t.qta[q] = { n: 0, ultimo: '' });
+      qq.n += 1;
+      if (data > qq.ultimo) qq.ultimo = data;
+    }
+  });
+
+  const out = {};
+  Object.keys(stat).forEach(k => {
+    const t = stat[k];
+    const giorni = Object.keys(t.giorni).length;
+    if (giorni < USATI.MIN_GIORNI) return;
+    let quantita = null;
+    let best = null;
+    Object.keys(t.qta).forEach(q => {
+      const c = t.qta[q];
+      if (!best || c.n > best.n || (c.n === best.n && c.ultimo > best.ultimo)) { best = c; quantita = Number(q); }
+    });
+    (out[t.pasto] = out[t.pasto] || []).push({ alimento: t.food.nome, quantita: quantita, giorni: giorni, ultimo: t.ultimo });
+  });
+  Object.keys(out).forEach(p => {
+    out[p] = out[p]
+      .sort((a, b) => b.giorni - a.giorni || (a.ultimo < b.ultimo ? 1 : a.ultimo > b.ultimo ? -1 : 0) || a.alimento.localeCompare(b.alimento))
+      .slice(0, USATI.MAX)
+      .map(x => ({ alimento: x.alimento, quantita: x.quantita, giorni: x.giorni }));
+  });
+  return out;
 }
 
 /* ------------------------------------------------------------------ */
