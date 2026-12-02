@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-12-02.1';
+const APP_VERSION = '2026-12-02.2';
 const DAY_START_H = 5; // il giorno del diario cambia alle 5 del mattino (vedi todayStr)
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
@@ -82,7 +82,11 @@ const state = {
 };
 let byName = indexFoods(state.foods);
 // Il peso è passato a un'app separata (02/12/2026): via la copia locale e le pesate ancora in coda
-try { localStorage.removeItem('np:pesi'); localStorage.removeItem('np:pesoDays'); } catch { /* modalità privata */ }
+try {
+  localStorage.removeItem('np:pesi'); localStorage.removeItem('np:pesoDays');
+  // cache dello Storico di prima, che includeva oggi
+  ['hist7', 'hist14', 'hist30'].forEach(k => localStorage.removeItem('np:' + k));
+} catch { /* modalità privata */ }
 if (state.outbox.some(o => o.type === 'peso')) { state.outbox = state.outbox.filter(o => o.type !== 'peso'); store.set('outbox', state.outbox); }
 
 function indexFoods(foods) {
@@ -1122,9 +1126,10 @@ function openPasti() {
 }
 
 async function renderHistory() {
-  const end = todayStr();
+  // lo Storico mostra solo giorni finiti: i periodi arrivano a ieri, oggi (incompleto) non entra nel grafico né nelle medie
+  const end = addDays(todayStr(), -1);
   const days = state.histDays;
-  const cacheKey = 'hist' + days;
+  const cacheKey = 'histFinoIeri' + days;
   const draw = data => {
     // risposta vecchia (solo array di giorni) o nuova { days, giorni, mesi }
     const rows = Array.isArray(data) ? data : data.days;
@@ -1166,6 +1171,10 @@ async function renderHistory() {
     if (gk.min !== null) svg += `<line class="goal min" x1="0" x2="${W}" y1="${y(gk.min)}" y2="${y(gk.min)}"/>`;
     svg += '</svg>';
     $('#histChart').innerHTML = svg;
+    const dm = d => parseDate(d).toLocaleDateString('it-IT', { day: 'numeric', month: 'long' });
+    $('#histPeriod').textContent = rows.length
+      ? `Dal ${dm(rows[0].date)} al ${dm(rows[rows.length - 1].date)}. Oggi non è incluso: la giornata non è finita.`
+      : '';
 
     // giorni con almeno qualcosa di calorico (un giorno con solo creatina o acqua non conta, come nei Mesi)
     const logged = rows.filter(r => r.kcal > 0);
@@ -1189,8 +1198,8 @@ async function renderHistory() {
       </div>${crStats()}`;
     /*
      * Creatina: media dei grammi sui giorni registrati del periodo, con 0 nei giorni senza creatina.
-     * Si conta dal primo giorno con creatina (o da tutto il periodo se era già presa nei mesi condensati);
-     * oggi conta solo se l'hai già presa, perché la giornata non è finita.
+     * Si conta dal primo giorno con creatina (o da tutto il periodo se era già presa nei mesi condensati).
+     * Oggi non c'è: il periodo arriva a ieri.
      */
     function crStats() {
       const seen = new Map();
@@ -1198,7 +1207,7 @@ async function renderHistory() {
       const prima = mesi.some(m => m.crTot > 0);
       const primo = prima ? '' : [...seen.values()].filter(r => crOf(r) > 0).map(r => r.date).sort()[0];
       if (primo === undefined) return '';
-      const cd = rows.filter(r => r.date >= primo && (r.n > 0 || r.kcal > 0 || crOf(r) > 0) && (r.date !== end || crOf(r) > 0));
+      const cd = rows.filter(r => r.date >= primo && (r.n > 0 || r.kcal > 0 || crOf(r) > 0));
       if (!cd.length) return '';
       const tot = cd.reduce((a, r) => a + crOf(r), 0);
       const prese = cd.filter(r => crOf(r) > 0).length;
