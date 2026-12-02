@@ -15,7 +15,6 @@ const SH = {
   MESI: 'Mesi',         // un riepilogo per ogni mese condensato
   ARCHIVIO: 'Archivio', // le righe del Diario dei mesi condensati
   INGREDIENTI: 'Ingredienti', // A ricetta, B ingrediente, C quantità; D:J calcolate da ARRAYFORMULA
-  PESO: 'Peso',         // A data, B peso kg, C vita cm, D nota, E tendenza (calcolata dallo script)
 };
 const DIARIO_COLS = 14; // A:N (N = ordine nel pasto)
 const TPL_COL = 10;     // Impostazioni J:L = template di inizio giorno (pasto, alimento, quantità), dalla riga 4
@@ -237,10 +236,6 @@ function handle_(req) {
         return json_({ ok: true, food: withLock_(() => setPasso_(req.nome, req.passo)) });
       case 'setStimato':
         return json_(Object.assign({ ok: true }, withLock_(() => setStimato_(req.date, req.stimato))));
-      case 'setPeso':
-        return json_(Object.assign({ ok: true }, withLock_(() => setPeso_(req.date, req.peso, req.vita, req.nota))));
-      case 'pesi':
-        return json_({ ok: true, pesi: pesi_() });
       default:
         throw new Error('Azione sconosciuta: ' + req.action);
     }
@@ -430,7 +425,6 @@ function bootstrap_() {
     obiettivi: { kcal: goals[0], p: goals[1], c: goals[2], l: goals[3] },
     template: template_(imp),
     giorniStimati: segnati_(imp),
-    pesi: pesi_(),
     usati: usati_(cat),
   };
 }
@@ -920,18 +914,18 @@ function history_(days, end) {
   const out = {};
   for (let d = parseDate_(from); fmtDate_(d) <= endStr; d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1)) {
     const k = fmtDate_(d);
-    out[k] = { date: k, kcal: 0, p: 0, c: 0, l: 0, s: 0, n: 0, cr: 0 };
+    out[k] = { date: k, kcal: 0, p: 0, c: 0, l: 0, n: 0, cr: 0 };
   }
   all.forEach(r => {
     const t = out[cellDate_(r[0])];
     if (!t || !r[3]) return;
-    t.kcal += num_(r[6]); t.p += num_(r[7]); t.c += num_(r[8]); t.l += num_(r[9]); t.s += num_(r[11]); t.n += 1;
+    t.kcal += num_(r[6]); t.p += num_(r[7]); t.c += num_(r[8]); t.l += num_(r[9]); t.n += 1;
     if (isCreatina_(r[3])) t.cr += num_(r[4]);
   });
   const keys = Object.keys(out).sort();
   const pick = k => {
     const t = out[k];
-    return { date: k, kcal: round2_(t.kcal), p: round2_(t.p), c: round2_(t.c), l: round2_(t.l), s: round2_(t.s), n: t.n,
+    return { date: k, kcal: round2_(t.kcal), p: round2_(t.p), c: round2_(t.c), l: round2_(t.l), n: t.n,
       cr: round2_(t.cr), auto: Boolean(auto[k]), stimato: ctx.stimato(k, auto[k]) };
   };
   return {
@@ -949,7 +943,6 @@ function history_(days, end) {
         // creatina: media g/giorno (null = mese prima della prima creatina) e totale
         creatina: m.cr === null || m.cr === undefined ? null : round2_(m.cr), crTot: round2_(m.crTot || 0) };
     }),
-    pesi: pesi_(), // tutte le pesate (poche righe): l'app calcola tendenza, mantenimento e analisi settimanale
   };
 }
 
@@ -1102,14 +1095,14 @@ function delete_(id) {
  */
 
 const GIORNO_CONDENSA = 15;
-const MESI_COLS = 21;
+const MESI_COLS = 19;
 const MESI_HEAD = ['Mese', 'Giorni', 'Giorni stimati', 'Kcal/giorno', 'Prot/giorno', 'Carb/giorno', 'Lip/giorno',
   'Kcal/giorno senza stime', 'Prot/giorno senza stime', 'Carb/giorno senza stime', 'Lip/giorno senza stime',
-  'Creatina g/giorno', 'Peso medio kg', 'Δ tendenza kg', 'Kcal totali', 'Prot totali', 'Carb totali', 'Lip totali',
-  'Creatina totale g', 'Voci', 'Condensato il'];
+  'Creatina g/giorno', 'Kcal totali', 'Prot totali', 'Carb totali', 'Lip totali', 'Creatina totale g',
+  'Voci', 'Condensato il'];
 // Posizione (da 0) dei dati nelle versioni della scheda Mesi:
-// v12 = prima dei giorni stimati, v17 = prima della creatina, v19 = prima del peso, v21 = attuale.
-// Le colonne del peso (M, N) non si leggono: si ricalcolano dalla scheda Peso a ogni scrittura.
+// v12 = prima dei giorni stimati, v17 = prima della creatina, v19 = attuale,
+// v21 = con le due colonne del peso (01/12/2026, tolte il 02/12): si legge e si riporta a v19
 const MESI_FMT = {
   v12: { giorni: 1, tot: 6, n: 10, at: 11 },
   v17: { giorni: 1, stimati: 2, senza: 7, tot: 11, n: 15, at: 16 },
@@ -1196,8 +1189,9 @@ function mesiRows_() {
   const s = ss_().getSheetByName(SH.MESI);
   const byKey = {};
   if (s && s.getLastRow() > 1) {
-    const cols = Math.min(s.getMaxColumns(), MESI_COLS);
-    const f = MESI_FMT[mesiFormato_(s)];
+    const fmt = mesiFormato_(s);
+    const cols = Math.min(s.getMaxColumns(), fmt === 'v21' ? 21 : MESI_COLS);
+    const f = MESI_FMT[fmt];
     const vuota = v => v === '' || v === null || v === undefined;
     s.getRange(2, 1, s.getLastRow() - 1, cols).getValues().forEach(r => {
       const k = cellMonth_(r[0]);
@@ -1219,13 +1213,13 @@ function mesiRows_() {
   return { sheet: s, byKey: byKey };
 }
 
-/** Versione della scheda Mesi dalle intestazioni: 'v12', 'v17', 'v19' o 'v21' (attuale). */
+/** Versione della scheda Mesi dalle intestazioni: 'v12', 'v17' o 'v19' (attuale). */
 function mesiFormato_(s) {
   const head = s.getRange(1, 1, 1, Math.min(s.getMaxColumns(), MESI_COLS)).getValues()[0].map(v => String(v).trim());
   if (head[2] === 'Kcal/giorno') return 'v12';
   if (head[11] === 'Kcal totali') return 'v17';
-  if (head[12] === 'Kcal totali') return 'v19';
-  return 'v21';
+  if (head[12] === 'Peso medio kg') return 'v21';
+  return 'v19';
 }
 
 /** true se la creatina era già presa in un mese condensato prima di k. */
@@ -1237,10 +1231,8 @@ function crPrima_(byKey, k) {
 function scriviMesi_(byKey) {
   const keys = Object.keys(byKey).sort().reverse();
   const s = ss_().getSheetByName(SH.MESI) || creaMesi_();
-  const peso = pesoMesi_(keys);
   const rows = keys.map(k => {
     const m = byKey[k];
-    const pm = peso[k] || {};
     const avg = v => (m.giorni ? round2_(v / m.giorni) : 0);
     const sg = m.giorni - (m.stimati || 0);
     const savg = v => (sg > 0 ? round2_(v / sg) : '');
@@ -1248,11 +1240,12 @@ function scriviMesi_(byKey) {
       avg(m.kcal), avg(m.p), avg(m.c), avg(m.l),
       savg(m.sk), savg(m.sp), savg(m.sc), savg(m.sl),
       m.cr === null || m.cr === undefined ? '' : round2_(m.cr),
-      pm.media === undefined ? '' : pm.media, pm.delta === undefined ? '' : pm.delta,
       round2_(m.kcal), round2_(m.p), round2_(m.c), round2_(m.l), round2_(m.crTot || 0), m.n, m.at || ''];
   });
-  // scheda vecchia (12, 17 o 19 colonne): la porto al nuovo formato
+  // scheda vecchia (12 o 17 colonne): la porto al nuovo formato
   if (s.getMaxColumns() < MESI_COLS) s.insertColumnsAfter(s.getMaxColumns(), MESI_COLS - s.getMaxColumns());
+  // scheda con le colonne del peso (21): via M e N, i valori si riscrivono qui sotto da byKey
+  if (mesiFormato_(s) === 'v21') s.deleteColumns(13, 2);
   intestaMesi_(s);
   const need = 1 + Math.max(rows.length, 1); // intestazione + righe (almeno una)
   const max = s.getMaxRows();
@@ -1280,7 +1273,7 @@ function intestaMesi_(s) {
     .setFontColor('#ffffff').setFontWeight('bold').setBackground('#24292f')
     .setHorizontalAlignment('center').setVerticalAlignment('middle').setWrap(true);
   s.setRowHeight(1, 48);
-  [130, 64, 72, 92, 92, 92, 92, 100, 100, 100, 100, 92, 92, 92, 96, 96, 96, 96, 92, 64, 130].forEach((w, i) => s.setColumnWidth(i + 1, w));
+  [130, 64, 72, 92, 92, 92, 92, 100, 100, 100, 100, 92, 96, 96, 96, 96, 92, 64, 130].forEach((w, i) => s.setColumnWidth(i + 1, w));
 }
 
 /** Stile Primer chiaro: righe alterne, bordi tenui, formati dei numeri. */
@@ -1300,13 +1293,11 @@ function stileMesi_(s, need) {
   s.getRange(2, 8, n, 1).setNumberFormat('#,##0').setFontWeight('bold').setFontColor('#1a7f37');
   s.getRange(2, 9, n, 3).setNumberFormat('#,##0.0');
   s.getRange(2, 12, n, 1).setNumberFormat('0.0" g"').setFontWeight('bold').setFontColor('#8250df').setHorizontalAlignment('center');
-  s.getRange(2, 13, n, 1).setNumberFormat('0.0" kg"').setFontWeight('bold').setHorizontalAlignment('center');
-  s.getRange(2, 14, n, 1).setNumberFormat('+0.0" kg";-0.0" kg";0.0" kg"').setHorizontalAlignment('center');
-  s.getRange(2, 15, n, 1).setNumberFormat('#,##0');
-  s.getRange(2, 16, n, 3).setNumberFormat('#,##0.0');
-  s.getRange(2, 19, n, 1).setNumberFormat('#,##0" g"').setHorizontalAlignment('center');
-  s.getRange(2, 20, n, 1).setNumberFormat('0').setHorizontalAlignment('center');
-  s.getRange(2, 21, n, 1).setNumberFormat('dd/mm/yyyy hh:mm').setHorizontalAlignment('center');
+  s.getRange(2, 13, n, 1).setNumberFormat('#,##0');
+  s.getRange(2, 14, n, 3).setNumberFormat('#,##0.0');
+  s.getRange(2, 17, n, 1).setNumberFormat('#,##0" g"').setHorizontalAlignment('center');
+  s.getRange(2, 18, n, 1).setNumberFormat('0').setHorizontalAlignment('center');
+  s.getRange(2, 19, n, 1).setNumberFormat('dd/mm/yyyy hh:mm').setHorizontalAlignment('center');
 }
 
 /** Scheda Archivio: copia vuota del Diario (stesse colonne, bande, formati e convalide). */
@@ -1444,178 +1435,6 @@ function condensaSeServe_(now) {
     console.error('Condensazione non riuscita: ' + err);
   }
   return diarioRows_();
-}
-
-/* ------------------------------------------------------------------ */
-/* Peso (scheda Peso)                                                  */
-/* ------------------------------------------------------------------ */
-/*
- * Una riga per giorno, dalla più vecchia: A Data, B Peso (kg), C Vita (cm), D Nota (giorno anomalo),
- * E Tendenza (kg). La tendenza è una media mobile esponenziale al 10% al giorno (circa 10 giorni):
- * toglie le oscillazioni di acqua e sale. La calcola lo script (anche quando scrivi a mano nella
- * scheda, con onEdit); l'app fa lo stesso calcolo per i suoi grafici.
- */
-const PESO_COLS = 5;
-const PESO_ALFA = 0.1;      // peso della pesata nuova nella tendenza, per giorno trascorso
-const PESO_LIM = { peso: [20, 400], vita: [30, 250] };
-
-/** La scheda Peso; con crea = true la crea (subito dopo il Diario) se manca. */
-function pesoSheet_(crea) {
-  const ss = ss_();
-  let s = ss.getSheetByName(SH.PESO);
-  if (s || !crea) return s;
-  s = ss.insertSheet(SH.PESO, sheet_(SH.DIARIO).getIndex());
-  if (s.getMaxColumns() > PESO_COLS) s.deleteColumns(PESO_COLS + 1, s.getMaxColumns() - PESO_COLS);
-  if (s.getMaxRows() > 200) s.deleteRows(201, s.getMaxRows() - 200);
-  s.setHiddenGridlines(true);
-  s.setFrozenRows(1);
-  s.getRange(1, 1, 1, PESO_COLS).setValues([['Data', 'Peso (kg)', 'Vita (cm)', 'Nota', 'Tendenza (kg)']])
-    .setFontColor('#ffffff').setFontWeight('bold').setBackground('#24292f').setVerticalAlignment('middle');
-  s.setRowHeight(1, 30);
-  [110, 90, 90, 260, 110].forEach((w, i) => s.setColumnWidth(i + 1, w));
-  s.getRange(1, 1, s.getMaxRows(), PESO_COLS).applyRowBanding(SpreadsheetApp.BandingTheme.LIGHT_GREY, true, false)
-    .setHeaderRowColor('#24292f').setFirstRowColor('#ffffff').setSecondRowColor('#f6f8fa');
-  s.getRange(2, 1, s.getMaxRows() - 1, 1).setNumberFormat('dd/mm/yyyy');
-  s.getRange(2, 2, s.getMaxRows() - 1, 2).setNumberFormat('0.0').setHorizontalAlignment('center');
-  s.getRange(2, 5, s.getMaxRows() - 1, 1).setNumberFormat('0.00').setHorizontalAlignment('center').setFontColor('#1a7f37');
-  s.getRange(1, 5).setNote('Calcolata dallo script: media mobile esponenziale del peso (10% al giorno). Non serve scriverla.');
-  return s;
-}
-
-/** Valore numerico facoltativo dentro i limiti: null se vuoto, errore se fuori scala. */
-function misura_(v, lim, nome) {
-  if (v === '' || v === null || v === undefined) return null;
-  const n = num_(v);
-  if (!(n > 0)) return null;
-  if (n < lim[0] || n > lim[1]) throw new Error(nome + ' fuori scala: ' + v);
-  return Math.round(n * 100) / 100;
-}
-
-/** Righe della scheda Peso: [{ date, peso, vita, nota }] dalla più vecchia (le righe senza data valida restano fuori). */
-function pesoRighe_(s) {
-  s = s === undefined ? pesoSheet_(false) : s;
-  if (!s || s.getLastRow() < 2) return [];
-  const vuoto = v => v === '' || v === null || v === undefined;
-  return s.getRange(2, 1, s.getLastRow() - 1, 4).getValues()
-    .map((r, i) => ({ i: i, date: cellDate_(r[0]), peso: vuoto(r[1]) ? null : num_(r[1]) || null,
-      vita: vuoto(r[2]) ? null : num_(r[2]) || null, nota: String(r[3] || '').trim() }))
-    .filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x.date) && (x.peso || x.vita || x.nota))
-    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.i - b.i));
-}
-
-/**
- * Tendenza del peso (stesso calcolo nell'app): tra due pesate distanti g giorni la nuova pesa 1 − 0,9^g,
- * così un buco di qualche giorno non falsa la media. Restituisce { 'yyyy-MM-dd': tendenza } per i giorni pesati.
- */
-function tendenza_(righe) {
-  const out = {};
-  let t = null, prev = null;
-  righe.forEach(r => {
-    if (!r.peso) return;
-    if (t === null) t = r.peso;
-    else {
-      const g = Math.max(1, Math.round((parseDate_(r.date) - parseDate_(prev)) / 86400000));
-      t += (1 - Math.pow(1 - PESO_ALFA, g)) * (r.peso - t);
-    }
-    prev = r.date;
-    out[r.date] = Math.round(t * 100) / 100;
-  });
-  return out;
-}
-
-/** Tutte le pesate per l'app: [{ date, peso, vita, nota }] dalla più vecchia, una per giorno. */
-function pesi_() {
-  const seen = {};
-  const out = [];
-  pesoRighe_().forEach(r => {
-    const x = seen[r.date];
-    if (x) { // due righe dello stesso giorno (scritte a mano): vince l'ultima per ogni campo
-      if (r.peso) x.peso = r.peso;
-      if (r.vita) x.vita = r.vita;
-      if (r.nota) x.nota = r.nota;
-      return;
-    }
-    seen[r.date] = { date: r.date, peso: r.peso, vita: r.vita, nota: r.nota };
-    out.push(seen[r.date]);
-  });
-  return out;
-}
-
-/**
- * Salva peso, vita e nota di un giorno (sostituisce quello che c'era). Tutto vuoto = toglie il giorno.
- * Riscrive la scheda in ordine di data con la tendenza aggiornata, e le colonne del peso nei Mesi.
- */
-function setPeso_(date, peso, vita, nota) {
-  parseDate_(date);
-  const rec = { date: date, peso: misura_(peso, PESO_LIM.peso, 'Peso'), vita: misura_(vita, PESO_LIM.vita, 'Vita'),
-    nota: String(nota === null || nota === undefined ? '' : nota).trim().slice(0, 200) };
-  const vuoto = !rec.peso && !rec.vita && !rec.nota;
-  const s = pesoSheet_(!vuoto);
-  if (!s) return { peso: null };
-  const righe = pesi_().filter(r => r.date !== date);
-  if (!vuoto) righe.push(rec);
-  righe.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
-  scriviPesi_(s, righe);
-  if (mesiRows_().sheet) scriviMesi_(mesiRows_().byKey); // peso medio e Δ dei mesi condensati
-  return { peso: vuoto ? null : rec };
-}
-
-/** Riscrive A:E della scheda Peso (righe già in ordine), lasciando una riga di scorta in fondo. */
-function scriviPesi_(s, righe) {
-  const t = tendenza_(righe);
-  const old = Math.max(s.getLastRow() - 1, 0);
-  ensureRows_(s, righe.length + 2);
-  if (old) s.getRange(2, 1, old, PESO_COLS).clearContent();
-  if (righe.length) {
-    s.getRange(2, 1, righe.length, PESO_COLS).setValues(righe.map(r => [parseDate_(r.date), r.peso || '', r.vita || '',
-      txt_(r.nota), r.peso && t[r.date] !== undefined ? t[r.date] : '']));
-  }
-}
-
-/** Ricalcola la colonna Tendenza senza spostare le righe (per le modifiche fatte a mano nella scheda). */
-function ricalcolaTendenza_() {
-  const s = pesoSheet_(false);
-  if (!s || s.getLastRow() < 2) return;
-  const n = s.getLastRow() - 1;
-  const t = tendenza_(pesi_());
-  const vals = s.getRange(2, 1, n, 2).getValues().map(r => {
-    const k = cellDate_(r[0]);
-    return [num_(r[1]) > 0 && t[k] !== undefined ? t[k] : ''];
-  });
-  s.getRange(2, 5, n, 1).setValues(vals);
-}
-
-/** Trigger semplice: se modifichi a mano la scheda Peso, la tendenza si aggiorna da sola. */
-function onEdit(e) {
-  try {
-    if (e && e.range && e.range.getSheet().getName() === SH.PESO && e.range.getColumn() <= 4) ricalcolaTendenza_();
-  } catch (err) {
-    console.error('Tendenza non aggiornata: ' + err);
-  }
-}
-
-/**
- * Peso nei mesi condensati: media delle pesate del mese e variazione della tendenza
- * (fine mese meno fine del mese prima, o la prima tendenza del mese se prima non c'era).
- * Restituisce { 'yyyy-MM': { media, delta } } solo per i mesi con almeno una pesata.
- */
-function pesoMesi_(keys) {
-  const righe = pesi_().filter(r => r.peso);
-  if (!righe.length) return {};
-  const t = tendenza_(righe);
-  const out = {};
-  keys.forEach(k => {
-    const mese = righe.filter(r => r.date.slice(0, 7) === k);
-    if (!mese.length) return;
-    const prima = righe.filter(r => r.date.slice(0, 7) < k).pop();
-    const fine = t[mese[mese.length - 1].date];
-    const inizio = prima ? t[prima.date] : t[mese[0].date];
-    out[k] = {
-      media: round2_(mese.reduce((a, r) => a + r.peso, 0) / mese.length),
-      delta: prima || mese.length > 1 ? round2_(fine - inizio) : '',
-    };
-  });
-  return out;
 }
 
 /* ------------------------------------------------------------------ */

@@ -15,13 +15,12 @@ index.html, app.js, sw.js                    apps-script/Code.gs          Nutrit
 
 | Scheda del foglio | Contenuto |
 |---|---|
-| Dashboard | Riepilogo del giorno (C2 = data del diario: fino alle 5 del mattino è ancora ieri), ripartizione per pasto, ultimi 14 giorni con grafico; colonna **Stima** (≈ sui giorni stimati) e, sotto la media, la **media senza giorni stimati**; in fondo la sezione **Peso** (ultimo peso, tendenza, kg a settimana, vita, mantenimento stimato sugli ultimi 14 giorni) con il grafico del peso |
-| Peso | Una riga per giorno: data, peso (kg), vita (cm), nota per i giorni anomali, **tendenza** calcolata dallo script (media mobile esponenziale al 10% al giorno). Si scrive dall'app o a mano: la tendenza si aggiorna da sola (`onEdit`) |
+| Dashboard | Riepilogo del giorno (C2 = data del diario: fino alle 5 del mattino è ancora ieri), ripartizione per pasto, ultimi 14 giorni con grafico; colonna **Stima** (≈ sui giorni stimati) e, sotto la media, la **media senza giorni stimati** |
 | Diario | Una riga per alimento mangiato: data, ora, pasto, alimento, quantità, macro (valori fissati al momento dell'inserimento), ID, ordine nel pasto |
 | Alimenti | Database degli alimenti: valori riferiti a "Q.tà rif." nell'unità indicata. Colonna K **Passo** (facoltativa): di quanto cambiano i pulsanti − / + dell'app per quell'alimento |
 | Ricette | Una riga per ricetta: porzioni e valori **per porzione**, calcolati dalle formule. Colonna J **Passo** (facoltativa), in porzioni |
 | Ingredienti | Righe ricetta → ingrediente → quantità (della ricetta intera). Gli ingredienti non presenti in Alimenti sono evidenziati in rosso |
-| Mesi | Una riga per ogni mese condensato: giorni registrati, giorni stimati, media al giorno, media al giorno senza i giorni stimati, creatina al giorno, peso medio e variazione della tendenza nel mese, e totali di kcal, macro e creatina (si crea da sola alla prima condensazione) |
+| Mesi | Una riga per ogni mese condensato: giorni registrati, giorni stimati, media al giorno, media al giorno senza i giorni stimati, creatina al giorno e totali di kcal, macro e creatina (si crea da sola alla prima condensazione) |
 | Archivio | Le righe del Diario dei mesi condensati, con le stesse colonne (si crea da sola) |
 | Impostazioni | Obiettivi giornalieri come minimo e/o massimo (celle gialle: solo minimo = quota da superare, solo massimo = tetto, entrambi = intervallo), elenco pasti, alimenti abituali per pasto, template di inizio giorno (colonne J:L: pasto, alimento, quantità abituale), giorni stimati segnati a mano (colonne N:O: data, sì/no) |
 
@@ -91,13 +90,6 @@ Per cene, cenoni e feste in cui non riesci a segnare tutto:
 - Perché: lo script legge tutto il Diario a ogni richiesta, quindi tenerlo corto (al massimo un mese e mezzo) mantiene l'app veloce. L'Archivio si legge solo in casi rari (un giorno vecchio aperto dall'app, una voce archiviata modificata, il grafico a 30 giorni subito dopo il 15) e solo per la parte che serve.
 - I giorni archiviati restano consultabili e modificabili dall'app; se modifichi o elimini una voce archiviata, o cambi a mano il segno "stimato" di un suo giorno, la riga del mese in **Mesi** si ricalcola.
 - **Creatina**: è l'alimento *Creatina* (0 kcal, in grammi, passo 1 g), con 6 g nel template (Stabili). Conta ogni alimento il cui nome inizia con "Creatina". Lo Storico mostra la media di grammi al giorno nel periodo scelto (7/14/30) e nei mesi: sui giorni registrati, con 0 nei giorni senza creatina, a partire dal primo giorno in cui l'hai segnata; oggi conta solo dopo averla presa. In **Mesi** ci sono le colonne *Creatina g/giorno* e *Creatina totale g*; nella **Dashboard** la colonna *Creatina* (oggi rispetto ai grammi del template, ultimi 14 giorni e media).
-- **Peso**: dalla riga ⚖ sotto il riepilogo del diario segni peso (al mattino, a digiuno), vita (una volta a settimana, all'ombelico) e una nota per i giorni anomali (cena salata, viaggio...). Uno per giorno, modificabile, funziona anche offline. Nello Storico la card **Peso** (1/3/6/12 mesi) mostra:
-  - **tendenza** (media mobile esponenziale al 10% al giorno, circa 10 giorni: toglie le oscillazioni di acqua e sale) e **kg a settimana** sulla tendenza degli ultimi 14 giorni;
-  - **mantenimento stimato** = kcal medie dei giorni registrati − pendenza del peso × 7700, sugli ultimi 28 giorni (oggi escluso, i giorni stimati secondo la scelta "con/senza"): compare dopo almeno 14 giorni di pesate e diario. La pendenza è la retta che passa meglio tra le pesate, così non resta indietro quando cambi alimentazione;
-  - grafici del peso (punti) con la tendenza (linea), delle kcal al giorno e della vita, sullo stesso asse dei tempi;
-  - tabella **settimana per settimana** (kcal, Δ tendenza, mantenimento su 2 settimane, proteine g/kg, carboidrati, saturi, vita);
-  - **cosa muove il tuo peso**: correlazione tra le medie della settimana (kcal, carboidrati, proteine g/kg, saturi) e la variazione della tendenza nella stessa settimana e in quella dopo, da 4 settimane complete in su;
-  - una **lettura** di peso e vita insieme (ricomposizione, muscolo o acqua, grasso) quando ci sono misure della vita distanti almeno 3 settimane.
 - Dall'editor: **`anteprimaCondensazione`** mostra nel log cosa verrebbe condensato senza toccare il foglio; **`condensaMesi`** la esegue subito.
 
 ## Backup

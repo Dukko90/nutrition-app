@@ -57,7 +57,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-12-01.2';
+const APP_VERSION = '2026-12-02.1';
 const DAY_START_H = 5; // il giorno del diario cambia alle 5 del mattino (vedi todayStr)
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
@@ -74,8 +74,6 @@ const state = {
   template: store.get('template', []),  // template di inizio giorno: [{ pasto, alimento, quantita }]
   stimati: store.get('stimati', {}),    // giorni segnati a mano: { 'YYYY-MM-DD': true | false }
   histStime: store.get('histStime', true), // Storico: includere i giorni stimati nelle medie
-  pesi: store.get('pesi', {}),          // pesate: { 'YYYY-MM-DD': { peso, vita, nota } } dal foglio + modifiche in coda
-  pesoDays: store.get('pesoDays', 90),  // Storico, card Peso: periodo mostrato (giorni)
   date: todayStr(),
   view: 'day',
   histDays: 14,
@@ -83,6 +81,9 @@ const state = {
   inflight: null,                       // operazione della coda in invio in questo momento
 };
 let byName = indexFoods(state.foods);
+// Il peso è passato a un'app separata (02/12/2026): via la copia locale e le pesate ancora in coda
+try { localStorage.removeItem('np:pesi'); localStorage.removeItem('np:pesoDays'); } catch { /* modalità privata */ }
+if (state.outbox.some(o => o.type === 'peso')) { state.outbox = state.outbox.filter(o => o.type !== 'peso'); store.set('outbox', state.outbox); }
 
 function indexFoods(foods) {
   const m = new Map();
@@ -306,10 +307,6 @@ function queue(op) {
     // conta solo l'ultima scelta per lo stesso giorno
     state.outbox = state.outbox.filter(o => !free(o) || o.type !== 'stima' || o.date !== op.date);
   }
-  if (op.type === 'peso') {
-    // conta solo l'ultima versione della pesata dello stesso giorno
-    state.outbox = state.outbox.filter(o => !free(o) || o.type !== 'peso' || o.date !== op.date);
-  }
   if (op.type === 'passo') {
     // conta solo l'ultimo passo scelto per lo stesso alimento
     state.outbox = state.outbox.filter(o => !free(o) || o.type !== 'passo' || norm(o.nome) !== norm(op.nome));
@@ -371,8 +368,6 @@ async function flush() {
           await api('setPasso', { nome: op.nome, passo: op.passo });
         } else if (op.type === 'stima') {
           await api('setStimato', { date: op.date, stimato: op.stimato });
-        } else if (op.type === 'peso') {
-          await api('setPeso', { date: op.date, peso: op.peso, vita: op.vita, nota: op.nota });
         } else if (op.type === 'delete') {
           await api('delete', { id: op.id });
           for (const d of Object.keys(state.days)) {
@@ -388,7 +383,7 @@ async function flush() {
           // Il server ha rifiutato l'operazione: la scarto per non bloccare la coda.
           done(op);
           const what = { template: 'Template salvato solo sul telefono', passo: 'Passo non salvato nel foglio',
-            stima: 'Giorno stimato salvato solo sul telefono', peso: 'Peso salvato solo sul telefono' }[op.type];
+            stima: 'Giorno stimato salvato solo sul telefono' }[op.type];
           toast(what && /sconosciuta/i.test(err.message) ? errText(err, what) : 'Non salvato: ' + err.message);
         } else {
           // rete assente o errore passeggero (token, foglio occupato): l'operazione resta in coda
@@ -562,7 +557,6 @@ async function loadCatalog(showToast = false) {
       }
       store.set('stimati', state.stimati);
     }
-    applyServerPesi(data.pesi); // gli script vecchi non le mandano: allora restano quelle sul telefono
     byName = indexFoods(state.foods);
     store.set('foods', state.foods);
     store.set('pasti', state.pasti);
@@ -739,7 +733,6 @@ function renderDay() {
     ? `<span class="df-main">≈ Giorno stimato</span><span class="df-sub">${est.manuale === true ? 'segnato a mano' : 'contiene una stima'} · tocca per togliere</span>`
     : `<span class="df-main">≈ Segna come stimato</span>${est.manuale === false && est.auto ? '<span class="df-sub">tolto a mano</span>' : ''}`;
   flag.onclick = () => toggleStimato(state.date);
-  renderPesoRow();
 
   // Pasti
   const known = new Set(state.pasti);
@@ -1128,496 +1121,13 @@ function openPasti() {
   });
 }
 
-/* ------------------------------------------------------------------ */
-/* Peso: pesate, tendenza, mantenimento stimato, analisi settimanale   */
-/* ------------------------------------------------------------------ */
-/*
- * Una pesata al giorno (peso al mattino, vita facoltativa una volta a settimana, nota per i giorni anomali).
- * Tendenza: media mobile esponenziale al 10% al giorno (circa 10 giorni), stesso calcolo dello script:
- * tra due pesate distanti g giorni la nuova pesa 1 − 0,9^g.
- * Mantenimento stimato: kcal medie − Δ tendenza × 7700 / giorni (7700 kcal ≈ 1 kg di grasso).
- */
-const PESO_ALFA = 0.1;
-const KCAL_KG = 7700;
-const PESO_RANGES = [[30, '1 mese'], [90, '3 mesi'], [180, '6 mesi'], [365, '1 anno']];
-const NOTE_RAPIDE = ['Cena salata', 'Tanti carboidrati', 'Alcol', 'Viaggio', 'Malato', 'Poco sonno'];
-
-function daysBetween(a, b) { return Math.round((parseDate(b) - parseDate(a)) / 86400000); }
-/** Lunedì della settimana di una data (yyyy-mm-dd). */
-function mondayOf(s) { const d = parseDate(s); return addDays(s, -((d.getDay() + 6) % 7)); }
-function fmtKg(n, dec = 1) { return fmt(n, dec); }
-function fmtSigned(n, dec = 1) { const v = Number(n.toFixed(dec)); return (v > 0 ? '+' : v < 0 ? '−' : '±') + fmt(Math.abs(v), dec); }
-function shortDate(s) { return parseDate(s).toLocaleDateString('it-IT', { day: 'numeric', month: 'short' }); }
-
-function pesoOf(date) { return state.pesi[date] || null; }
-/** Pesate in ordine di data: [{ date, peso, vita, nota }]. */
-function pesiList() { return Object.keys(state.pesi).sort().map(date => ({ date, ...state.pesi[date] })); }
-
-/** Pesate dal foglio, più le modifiche ancora in coda (che vincono). */
-function applyServerPesi(list) {
-  if (!Array.isArray(list)) return;
-  const m = {};
-  list.forEach(x => { if (x && x.date) m[x.date] = { peso: x.peso || null, vita: x.vita || null, nota: x.nota || '' }; });
-  for (const o of state.outbox) {
-    if (o.type !== 'peso') continue;
-    if (!o.peso && !o.vita && !o.nota) delete m[o.date];
-    else m[o.date] = { peso: o.peso, vita: o.vita, nota: o.nota };
-  }
-  state.pesi = m;
-  store.set('pesi', m);
-}
-
-/** Salva (o toglie, se tutto vuoto) peso, vita e nota di un giorno; va nel foglio con la coda. */
-function savePeso(date, rec) {
-  const r = { peso: rec.peso || null, vita: rec.vita || null, nota: String(rec.nota || '').trim() };
-  if (!r.peso && !r.vita && !r.nota) delete state.pesi[date]; else state.pesi[date] = r;
-  store.set('pesi', state.pesi);
-  queue({ type: 'peso', date, ...r });
-  render();
-  if (state.view === 'history') renderHistory();
-  flush();
-}
-
-/** Tendenza: { date: kg } per i giorni con una pesata. */
-function trendOf(list) {
-  const out = {};
-  let t = null, prev = null;
-  for (const x of list) {
-    if (!x.peso) continue;
-    t = t === null ? x.peso : t + (1 - Math.pow(1 - PESO_ALFA, Math.max(1, daysBetween(prev, x.date)))) * (x.peso - t);
-    prev = x.date;
-    out[x.date] = t;
-  }
-  return out;
-}
-
-/** Strumenti di calcolo sulle pesate: tendenza a una data (l'ultima fino a quel giorno), ultima vita, ecc. */
-function pesoCtx() {
-  const list = pesiList();
-  const w = list.filter(x => x.peso);
-  const tm = trendOf(w);
-  const at = d => { let v = null; for (const x of w) { if (x.date > d) break; v = tm[x.date]; } return v; };
-  const vite = list.filter(x => x.vita);
-  return { list, w, tm, at, vite, first: w.length ? w[0].date : null };
-}
-
-/**
- * Mantenimento stimato sulla finestra (fine − giorni, fine]: kcal medie dei giorni registrati
- * meno la variazione del peso convertita in kcal. null se i dati non bastano.
- * La variazione è la pendenza della retta che passa meglio tra le pesate della finestra (minimi quadrati):
- * come la tendenza toglie il rumore di acqua e sale, ma non resta indietro quando cambi alimentazione.
- * dayOk(date) dice se un giorno entra nella media (registrato, non oggi, stime secondo la scelta).
- */
-function mantenimento(ctx, kcalOf, dayOk, fine, giorni, minSpan) {
-  if (!ctx.first) return null;
-  let inizio = addDays(fine, -giorni);
-  if (ctx.first > inizio) inizio = ctx.first;
-  const span = daysBetween(inizio, fine);
-  if (span < minSpan) return null;
-  const pts = ctx.w.filter(x => x.date >= inizio && x.date <= fine);
-  if (pts.length < Math.max(4, Math.ceil(span / 4))) return null;
-  if (daysBetween(pts[0].date, pts[pts.length - 1].date) < span * 0.6) return null;
-  const fit = pearson(pts.map(x => daysBetween(inizio, x.date)), pts.map(x => x.peso));
-  const pend = fit ? fit.slope : 0; // kg al giorno (pesate tutte uguali: 0)
-  const kc = [];
-  for (let d = addDays(inizio, 1); d <= fine; d = addDays(d, 1)) if (dayOk(d)) kc.push(kcalOf(d));
-  if (kc.length < Math.max(5, Math.round(span / 2))) return null;
-  const media = kc.reduce((a, b) => a + b, 0) / kc.length;
-  const delta = pend * span;
-  return { kcal: media - pend * KCAL_KG, media, delta, span, giorni: kc.length, kgSett: pend * 7, inizio, fine, pesate: pts.length };
-}
-
-/** Passo tondo per le tacche di un asse: 1, 2, 2,5 o 5 per una potenza di 10, per circa n tacche. */
-function niceStep(range, n) {
-  const raw = range / Math.max(1, n);
-  const p = Math.pow(10, Math.floor(Math.log10(raw)));
-  return [1, 2, 2.5, 5, 10].map(m => m * p).find(v => v >= raw) || 10 * p;
-}
-
-/** Correlazione (r) e pendenza della retta dei minimi quadrati; r = null se una delle due serie è costante. */
-function pearson(xs, ys) {
-  const n = xs.length;
-  if (n < 2) return null;
-  const mx = xs.reduce((a, b) => a + b, 0) / n, my = ys.reduce((a, b) => a + b, 0) / n;
-  let sxy = 0, sxx = 0, syy = 0;
-  for (let i = 0; i < n; i++) { const dx = xs[i] - mx, dy = ys[i] - my; sxy += dx * dy; sxx += dx * dx; syy += dy * dy; }
-  if (!sxx) return null;
-  return { r: syy ? sxy / Math.sqrt(sxx * syy) : null, slope: sxy / sxx, n };
-}
-function corrLabel(r) {
-  const a = Math.abs(r);
-  return a < 0.2 ? 'nessun legame' : a < 0.4 ? 'debole' : a < 0.6 ? 'moderato' : 'forte';
-}
-
-/** Riga del peso nel diario, sotto il riepilogo. */
-function renderPesoRow() {
-  const btn = $('#dayWeight');
-  if (!btn) return;
-  const rec = pesoOf(state.date);
-  const ctx = pesoCtx();
-  const isToday = state.date === todayStr();
-  if (rec && (rec.peso || rec.vita || rec.nota)) {
-    const t = rec.peso ? ctx.at(state.date) : null;
-    const t14 = ctx.at(addDays(state.date, -14));
-    const trend = t !== null && t14 !== null ? ` · ${fmtSigned((t - t14) / 2, 2)} kg/sett.` : '';
-    btn.className = 'weigh on';
-    btn.innerHTML = `<span class="wg-main">⚖ ${rec.peso ? fmtKg(rec.peso) + ' kg' : 'Peso non segnato'}${rec.vita ? ` · vita ${fmtKg(rec.vita)} cm` : ''}</span>
-      <span class="wg-sub">${t !== null ? `tendenza ${fmtKg(t, 1)} kg${trend}` : ''}${rec.nota ? `${t !== null ? ' · ' : ''}⚑ ${esc(rec.nota)}` : ''}</span>`;
-  } else {
-    btn.className = 'weigh';
-    btn.innerHTML = `<span class="wg-main">⚖ ${isToday ? 'Segna il peso di stamattina' : 'Segna il peso'}</span>
-      <span class="wg-sub">${isToday ? 'a digiuno, dopo il bagno' : 'nessuna pesata questo giorno'}</span>`;
-  }
-  btn.onclick = () => openPeso(state.date);
-}
-
-/** Foglio per segnare peso, vita e nota di un giorno. */
-function openPeso(date) {
-  const rec = pesoOf(date) || {};
-  const ctx = pesoCtx();
-  const prevW = ctx.w.filter(x => x.date < date).pop();
-  const prevV = ctx.vite.filter(x => x.date < date).pop();
-  const lastAll = ctx.w[ctx.w.length - 1];
-  const basePeso = prevW ? prevW.peso : lastAll ? lastAll.peso : null;
-  const baseVita = prevV ? prevV.vita : null;
-  const vitaHint = prevV
-    ? `ultima: ${fmtKg(prevV.vita)} cm, ${daysBetween(prevV.date, date) === 1 ? 'ieri' : daysBetween(prevV.date, date) + ' giorni fa'}`
-    : 'una volta a settimana basta';
-  const vitaDue = !rec.vita && (!prevV || daysBetween(prevV.date, date) >= 7);
-  openSheet(`
-    <h2>⚖ Peso · ${esc(prettyDate(date))}</h2>
-    <p class="muted small">Al mattino, dopo il bagno e prima di mangiare: è la misura più costante.</p>
-    <label class="sec-label" for="pw">Peso</label>
-    <div class="qty-row">
-      <button class="step" data-f="pw" data-d="-1">−</button>
-      <input id="pw" type="number" inputmode="decimal" step="any" min="0" placeholder="${basePeso ? fmtKg(basePeso) : 'kg'}" value="${rec.peso ?? ''}">
-      <span class="unit">kg</span>
-      <button class="step" data-f="pw" data-d="1">+</button>
-    </div>
-    <label class="sec-label" for="pv">Vita${vitaDue ? ' <span class="badge">da misurare</span>' : ''}</label>
-    <div class="qty-row">
-      <button class="step" data-f="pv" data-d="-1">−</button>
-      <input id="pv" type="number" inputmode="decimal" step="any" min="0" placeholder="${baseVita ? fmtKg(baseVita) : 'cm'}" value="${rec.vita ?? ''}">
-      <span class="unit">cm</span>
-      <button class="step" data-f="pv" data-d="1">+</button>
-    </div>
-    <p class="muted small pv-hint">All'altezza dell'ombelico, rilassato · ${esc(vitaHint)}</p>
-    <label class="sec-label" for="pn">Giorno anomalo? (facoltativo)</label>
-    <input class="search" id="pn" type="text" maxlength="200" placeholder="Es. cena salata, viaggio…" value="${esc(rec.nota || '')}" autocomplete="off">
-    <div class="chips pn-chips">${NOTE_RAPIDE.map(n => `<button class="chip" data-n="${esc(n)}">${esc(n)}</button>`).join('')}</div>
-    <button class="btn" id="pok">Salva</button>
-    ${rec.peso || rec.vita || rec.nota ? '<div style="height:8px"></div><button class="btn danger" id="pdel">Elimina</button>' : ''}
-  `, body => {
-    const steps = { pw: [0.1, basePeso], pv: [0.5, baseVita] };
-    $$('.step', body).forEach(b => {
-      b.addEventListener('pointerdown', ev => ev.preventDefault());
-      b.addEventListener('mousedown', ev => ev.preventDefault());
-      b.onclick = () => {
-        const input = $('#' + b.dataset.f, body);
-        const [step, base] = steps[b.dataset.f];
-        const cur = numIn(input.value) || base || 0;
-        // il primo tocco su un campo vuoto parte dall'ultima misura, senza cambiarla
-        input.value = input.value === '' && base ? rq(base) : Math.max(0, rq(cur + Number(b.dataset.d) * step));
-      };
-    });
-    const note = $('#pn', body);
-    const syncChips = () => {
-      const have = note.value.split(',').map(x => norm(x));
-      $$('.pn-chips .chip', body).forEach(c => c.classList.toggle('on', have.includes(norm(c.dataset.n))));
-    };
-    $$('.pn-chips .chip', body).forEach(c => {
-      c.onclick = () => {
-        const parts = note.value.split(',').map(x => x.trim()).filter(Boolean);
-        const i = parts.findIndex(x => norm(x) === norm(c.dataset.n));
-        if (i >= 0) parts.splice(i, 1); else parts.push(c.dataset.n);
-        note.value = parts.join(', ');
-        syncChips();
-      };
-    });
-    note.oninput = syncChips;
-    syncChips();
-    $$('input[type=number]', body).forEach(i => i.addEventListener('focus', () => i.select()));
-    $('#pok', body).onclick = () => {
-      const peso = numIn($('#pw', body).value), vita = numIn($('#pv', body).value);
-      if (peso && (peso < 20 || peso > 400)) { toast('Peso fuori scala: controlla il numero'); return; }
-      if (vita && (vita < 30 || vita > 250)) { toast('Vita fuori scala: controlla il numero'); return; }
-      const r = { peso: peso ? rq(peso) : null, vita: vita ? rq(vita) : null, nota: note.value.trim() };
-      closeSheet();
-      if (!r.peso && !r.vita && !r.nota) {
-        if (rec.peso || rec.vita || rec.nota) savePeso(date, r);
-        return;
-      }
-      savePeso(date, r);
-      toast(r.peso ? `Peso salvato: ${fmtKg(r.peso)} kg` : 'Salvato');
-    };
-    const del = $('#pdel', body);
-    if (del) {
-      del.onclick = () => {
-        const old = { ...rec };
-        closeSheet();
-        savePeso(date, {});
-        toast('Pesata eliminata', { label: 'Annulla', fn: () => savePeso(date, old) });
-      };
-    }
-  });
-}
-
-/**
- * Settimane (da lunedì) del periodo: medie dei giorni registrati, Δ della tendenza,
- * proteine per kg, vita e mantenimento stimato su 2 settimane.
- */
-function settimane(ctx, days, dayOk, kcalOf, from, end) {
-  const byDate = new Map(days.map(r => [r.date, r]));
-  const ieri = addDays(end, -1);
-  const out = [];
-  for (let ms = mondayOf(from); ms <= end; ms = addDays(ms, 7)) {
-    const su = addDays(ms, 6);
-    const last = su < end ? su : end;
-    const ok = [];
-    for (let d = ms; d <= last; d = addDays(d, 1)) if (byDate.has(d) && dayOk(d)) ok.push(byDate.get(d));
-    const avg = k => (ok.length ? ok.reduce((a, r) => a + (Number(r[k]) || 0), 0) / ok.length : null);
-    const pesate = ctx.w.filter(x => x.date >= ms && x.date <= last);
-    const tEnd = pesate.length ? ctx.at(last) : null;
-    const tPrev = ctx.at(addDays(ms, -1));
-    const vite = ctx.vite.filter(x => x.date >= ms && x.date <= last);
-    const note = ctx.list.filter(x => x.nota && x.date >= ms && x.date <= last);
-    const p = avg('p');
-    const w = {
-      ms, su, last, inCorso: su >= end, n: ok.length,
-      kcal: avg('kcal'), p, c: avg('c'), s: ok.some(r => r.s !== undefined) ? avg('s') : null,
-      peso: tEnd, delta: tEnd !== null && tPrev !== null ? tEnd - tPrev : null,
-      gkg: p !== null && (tEnd ?? tPrev) ? p / (tEnd ?? tPrev) : null,
-      vita: vite.length ? vite[vite.length - 1].vita : null,
-      note: note.map(x => x.nota),
-      mant: mantenimento(ctx, kcalOf, dayOk, last < ieri ? last : ieri, 14, 10),
-    };
-    if (w.n || pesate.length || vite.length) out.push(w);
-  }
-  return out;
-}
-
-/** Lettura di peso e vita insieme sulle ultime 4 settimane (servono misure della vita distanti almeno 3 settimane). */
-function letturaVita(ctx, end) {
-  if (ctx.vite.length < 2) return '';
-  const vLast = ctx.vite[ctx.vite.length - 1];
-  const vPrev = ctx.vite.filter(x => daysBetween(x.date, vLast.date) >= 21).pop() || ctx.vite[0];
-  const gg = daysBetween(vPrev.date, vLast.date);
-  if (gg < 21) return '';
-  const t1 = ctx.at(vLast.date), t0 = ctx.at(vPrev.date);
-  if (t1 === null || t0 === null) return '';
-  const dp = (t1 - t0) / gg * 28, dv = (vLast.vita - vPrev.vita) / gg * 28;
-  const p = dp > 0.4 ? 1 : dp < -0.4 ? -1 : 0, v = dv >= 1 ? 1 : dv <= -1 ? -1 : 0;
-  const testo = {
-    '0,-1': 'peso fermo e vita che scende: stai ricomponendo, meno grasso e più muscolo.',
-    '1,0': 'peso in salita e vita stabile: probabilmente muscolo o acqua (carboidrati, creatina), non grasso.',
-    '1,-1': 'peso in salita e vita che scende: con ogni probabilità muscolo e acqua.',
-    '1,1': 'peso e vita in salita: è soprattutto grasso, il surplus è da ridurre.',
-    '-1,-1': 'peso e vita in calo: stai perdendo grasso.',
-    '-1,0': 'peso in calo e vita stabile: all\'inizio è spesso acqua, guarda la vita nelle prossime settimane.',
-    '0,0': 'peso e vita stabili: sei al mantenimento.',
-    '0,1': 'peso fermo e vita in salita: controlla come misuri la vita (stessa ora, stesso punto).',
-    '-1,1': 'peso in calo ma vita in salita: probabilmente misure prese in modo diverso, ricontrolla.',
-  }[p + ',' + v];
-  return `<p class="pz-read"><b>Lettura:</b> ${testo} <span class="muted">(${fmtSigned(dp)} kg e ${fmtSigned(dv)} cm ogni 4 settimane, dal ${esc(shortDate(vPrev.date))})</span></p>`;
-}
-
-/** Grafico a linee e punti su un asse solo; xs in giorni dall'inizio. */
-function lineChart({ W, H, from, end, series, yFmt, band, ticks = 3, padL = 34 }) {
-  const padR = 6, padT = 8, padB = 18;
-  const n = Math.max(1, daysBetween(from, end));
-  const vals = series.flatMap(s => s.pts.map(p => p.v));
-  if (!vals.length) return '';
-  let lo = Math.min(...vals), hi = Math.max(...vals);
-  const pad = Math.max((hi - lo) * 0.12, band || 0.5);
-  lo -= pad; hi += pad;
-  // estremi allineati a tacche tonde (es. 80,5 · 81 · 81,5)
-  const step = niceStep(hi - lo, ticks);
-  lo = Math.floor(lo / step) * step;
-  hi = Math.ceil(hi / step) * step;
-  const x = d => padL + (W - padL - padR) * daysBetween(from, d) / n;
-  const y = v => padT + (H - padT - padB) * (1 - (v - lo) / (hi - lo));
-  let svg = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img">`;
-  for (let v = lo; v <= hi + step / 1000; v += step) {
-    svg += `<line class="grid" x1="${padL}" x2="${W - padR}" y1="${y(v)}" y2="${y(v)}"/><text class="ax" x="${padL - 4}" y="${y(v) + 3}" text-anchor="end">${yFmt(v)}</text>`;
-  }
-  svg += xLabels(from, end, x, H);
-  for (const s of series) {
-    if (s.line && s.pts.length > 1) svg += `<polyline class="${s.cls}" points="${s.pts.map(p => `${x(p.d).toFixed(1)},${y(p.v).toFixed(1)}`).join(' ')}"/>`;
-    if (s.dots) for (const p of s.pts) svg += `<circle class="${s.cls}${p.flag ? ' flag' : ''}" cx="${x(p.d).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="${s.r || 3}"><title>${esc(p.t)}</title></circle>`;
-  }
-  return svg + '</svg>';
-}
-function xLabels(from, end, x, H) {
-  const n = daysBetween(from, end);
-  const step = n > 200 ? 60 : n > 100 ? 30 : n > 45 ? 14 : 7;
-  let out = '';
-  for (let d = end; d >= from; d = addDays(d, -step)) {
-    out += `<text class="ax" x="${x(d)}" y="${H - 4}" text-anchor="${d === end ? 'end' : 'middle'}">${esc(shortDate(d))}</text>`;
-  }
-  return out;
-}
-
-/** Card "Peso" dello Storico. days = giorni dal foglio (fino a oggi), est(r) = giorno stimato, incl = stime nelle medie. */
-function pesoCardHtml(days, est, incl, W) {
-  const end = todayStr();
-  const ctx = pesoCtx();
-  const range = state.pesoDays;
-  const from = addDays(end, -range + 1);
-  const seg = `<div class="seg" id="pesoRange">${PESO_RANGES.map(([d, l]) => `<button data-d="${d}" class="${d === range ? 'on' : ''}">${l}</button>`).join('')}</div>`;
-  if (!ctx.list.length) {
-    return `<h2>Peso</h2>
-      <p class="muted small">Segna il peso dal diario (riga ⚖ sotto il riepilogo), meglio ogni mattina o almeno 3–4 volte a settimana, e la vita una volta a settimana. Qui vedrai la tendenza, quante kcal ti servono davvero per mantenere e cosa muove il tuo peso.</p>`;
-  }
-  const byDate = new Map(days.map(r => [r.date, r]));
-  const dayOk = d => { const r = byDate.get(d); return Boolean(r) && r.kcal > 0 && d !== end && (incl || !est(r)); };
-  const kcalOf = d => byDate.get(d).kcal;
-  const ieri = addDays(end, -1);
-
-  // riquadri in alto
-  const tNow = ctx.at(end);
-  const t14 = ctx.at(addDays(end, -14));
-  let kgSett = null;
-  if (tNow !== null && t14 !== null) kgSett = (tNow - t14) / 2;
-  else if (tNow !== null && ctx.first && daysBetween(ctx.first, end) >= 7) kgSett = (tNow - ctx.at(ctx.first)) / daysBetween(ctx.first, end) * 7;
-  const vLast = ctx.vite[ctx.vite.length - 1];
-  const vPrev = vLast ? ctx.vite.filter(x => daysBetween(x.date, vLast.date) >= 21).pop() : null;
-  const mant = mantenimento(ctx, kcalOf, dayOk, ieri, 28, 14);
-  const tiles = `<div class="stats pz-tiles">
-    <div><b>${tNow !== null ? fmtKg(tNow) : '–'}</b><span>tendenza kg</span></div>
-    <div><b>${kgSett !== null ? fmtSigned(kgSett, 2) : '–'}</b><span>kg a settimana</span></div>
-    <div><b>${vLast ? fmtKg(vLast.vita) : '–'}</b><span>vita cm${vLast && vPrev ? ` (${fmtSigned(vLast.vita - vPrev.vita)})` : ''}</span></div>
-  </div>`;
-  const giorniDati = ctx.first ? daysBetween(ctx.first, end) : 0;
-  const mantBox = mant
-    ? `<div class="pz-mant">
-        <div class="pz-mant-k">Il tuo mantenimento stimato</div>
-        <div class="pz-mant-v">~${fmt(Math.round(mant.kcal / 10) * 10)} kcal</div>
-        <p class="muted small">Ultimi ${mant.span} giorni: hai mangiato in media ${fmt(mant.media)} kcal (${mant.giorni} giorni registrati${incl ? '' : ', senza i giorni stimati'}) e, sulla retta delle ${mant.pesate} pesate, il peso è ${mant.delta >= 0 ? 'salito' : 'sceso'} di ${fmtKg(Math.abs(mant.delta), 2)} kg (${fmtSigned(mant.kgSett, 2)} kg/sett.).</p>
-        <p class="small pz-targets">Per −0,5 kg/sett. ≈ <b>${fmt(Math.round((mant.kcal - 550) / 10) * 10)}</b> kcal · per +0,25 kg/sett. ≈ <b>${fmt(Math.round((mant.kcal + 275) / 10) * 10)}</b> kcal</p>
-      </div>`
-    : `<div class="pz-mant off"><div class="pz-mant-k">Mantenimento stimato</div>
-        <p class="muted small">Compare dopo almeno 14 giorni di pesate (3–4 a settimana) e di diario${giorniDati ? `: per ora ${giorniDati} ${giorniDati === 1 ? 'giorno' : 'giorni'} dalla prima pesata` : ''}.</p></div>`;
-
-  // grafici: peso (punti) e tendenza (linea), poi kcal al giorno e vita, ognuno con il suo asse
-  const inRange = ctx.w.filter(x => x.date >= from);
-  const prima = ctx.w.filter(x => x.date < from).pop();
-  const trendPts = (prima ? [{ d: from, v: ctx.at(from) }] : []).concat(inRange.map(x => ({ d: x.date, v: ctx.tm[x.date] })));
-  const weightSvg = inRange.length ? lineChart({
-    W, H: 170, from, end, yFmt: v => fmtQ(rq(v)),
-    series: [
-      { cls: 'pz-raw', dots: true, r: 3, pts: inRange.map(x => ({ d: x.date, v: x.peso, flag: Boolean(pesoOf(x.date)?.nota),
-        t: `${shortDate(x.date)}: ${fmtKg(x.peso)} kg (tendenza ${fmtKg(ctx.tm[x.date], 2)})${pesoOf(x.date)?.nota ? ' · ' + pesoOf(x.date).nota : ''}` })) },
-      { cls: 'pz-trend', line: true, pts: trendPts },
-    ],
-  }) : '<p class="muted small">Nessuna pesata nel periodo.</p>';
-  const kcalSvg = kcalChart(days.filter(r => r.date >= from), from, end, W, est, incl);
-  const viteIn = ctx.vite.filter(x => x.date >= from);
-  const vitaSvg = viteIn.length >= 2 ? lineChart({
-    W, H: 90, from, end, yFmt: v => fmtQ(rq(v)), band: 1, ticks: 2,
-    series: [{ cls: 'pz-vita', line: true, dots: true, r: 3, pts: viteIn.map(x => ({ d: x.date, v: x.vita, t: `${shortDate(x.date)}: vita ${fmtKg(x.vita)} cm` })) }],
-  }) : '';
-
-  // tabella settimanale (dalla più recente)
-  const weeks = settimane(ctx, days, dayOk, kcalOf, from, end);
-  const cell = (v, f) => (v === null || v === undefined ? '<span class="muted">–</span>' : f(v));
-  const table = weeks.length ? `<div class="pz-scroll"><table class="pz-table">
-    <thead><tr><th>Settimana</th><th>Kcal</th><th>Δ kg</th><th>Mant.</th><th>Prot g/kg</th><th>Carb g</th><th>Saturi g</th><th>Vita</th></tr></thead>
-    <tbody>${weeks.slice().reverse().map(w => `<tr>
-      <th>${esc(shortDate(w.ms))}${w.note.length ? ` <span class="pz-flag" title="${esc(w.note.join(' · '))}">⚑</span>` : ''}<small>${w.n} ${w.n === 1 ? 'giorno' : 'giorni'}${w.inCorso ? ' · in corso' : ''}</small></th>
-      <td>${cell(w.kcal, v => fmt(v))}</td>
-      <td>${cell(w.delta, v => fmtSigned(v, 2))}</td>
-      <td>${cell(w.mant, m => fmt(Math.round(m.kcal / 10) * 10))}</td>
-      <td>${cell(w.gkg, v => fmt(v, 1))}</td>
-      <td>${cell(w.c, v => fmt(v))}</td>
-      <td>${cell(w.s, v => fmt(v, 1))}</td>
-      <td>${cell(w.vita, v => fmtKg(v))}</td>
-    </tr>`).join('')}</tbody></table></div>
-    <p class="muted small">Medie dei giorni registrati${incl ? '' : ' (senza i giorni stimati)'}, oggi escluso. Δ kg = variazione della tendenza nella settimana. Mant. = mantenimento stimato sulle 2 settimane fino a quella (scorri a destra per le altre colonne). ⚑ = giorni con una nota.</p>` : '';
-
-  return `<h2>Peso</h2>${seg}${tiles}${letturaVita(ctx, end)}${mantBox}
-    <div class="pz-chart">
-      <div class="pz-legend"><span><i class="lg-dot"></i>pesata</span><span><i class="lg-line"></i>tendenza</span><span><i class="lg-dot flag"></i>giorno con nota</span></div>
-      ${weightSvg}
-    </div>
-    ${kcalSvg ? `<div class="pz-chart"><div class="pz-sub">Kcal al giorno</div>${kcalSvg}</div>` : ''}
-    ${vitaSvg ? `<div class="pz-chart"><div class="pz-sub">Vita (cm)</div>${vitaSvg}</div>` : ''}
-    ${weeks.length ? `<h3 class="pz-h3">Settimana per settimana</h3>${table}` : ''}
-    ${correlazioniHtml(weeks)}`;
-}
-
-/** Kcal al giorno allineate al grafico del peso (stesso asse dei tempi), colorate per obiettivo come il grafico in alto. */
-function kcalChart(rows, from, end, W, est, incl) {
-  if (!rows.some(r => r.kcal > 0)) return '';
-  const H = 90, padL = 34, padR = 6, padT = 6, padB = 16;
-  const gk = state.obiettivi.kcal;
-  const top = Math.max(gk.max || 0, gk.min || 0, ...rows.map(r => r.kcal), 500);
-  const step = niceStep(top, 3);
-  const max = Math.ceil(top * 1.04 / step) * step;
-  const n = Math.max(1, daysBetween(from, end));
-  const x = d => padL + (W - padL - padR) * daysBetween(from, d) / n;
-  const bw = Math.max(1, (W - padL - padR) / (n + 1) * 0.7);
-  const y = v => padT + (H - padT - padB) * (1 - v / max);
-  let svg = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img">`;
-  for (let v = 0; v <= max; v += step) {
-    svg += `<line class="grid" x1="${padL}" x2="${W - padR}" y1="${y(v)}" y2="${y(v)}"/><text class="ax" x="${padL - 4}" y="${y(v) + 3}" text-anchor="end">${fmt(v)}</text>`;
-  }
-  // fascia dell'obiettivo, come nel grafico in alto
-  if (gk.min !== null && gk.max !== null) svg += `<rect class="goal-band" x="${padL}" width="${W - padL - padR}" y="${y(gk.max)}" height="${y(gk.min) - y(gk.max)}"/>`;
-  for (const r of rows) {
-    if (!(r.kcal > 0)) continue;
-    const st = goalState(r.kcal, gk);
-    const e = est(r);
-    const fuori = r.date === end || (e && !incl);
-    svg += `<rect class="bar${st ? ' ' + st : ''}${e ? ' est' : ''}${fuori ? ' out' : ''}" x="${(x(r.date) - bw / 2).toFixed(1)}" y="${y(r.kcal).toFixed(1)}" width="${bw.toFixed(1)}" height="${(H - padB - y(r.kcal)).toFixed(1)}" rx="1"><title>${esc(shortDate(r.date))}: ${fmt(r.kcal)} kcal${e ? ' (stimato)' : ''}${r.date === end ? ' (oggi, non conta)' : ''}</title></rect>`;
-  }
-  return svg + xLabels(from, end, x, H) + '</svg>';
-}
-
-/**
- * Cosa va insieme alla variazione del peso: correlazione tra le medie di una settimana
- * e il Δ della tendenza nella stessa settimana e in quella dopo. Solo settimane complete con almeno 4 giorni registrati.
- */
-function correlazioniHtml(weeks) {
-  const full = weeks.filter(w => !w.inCorso);
-  const next = new Map(full.map((w, i) => [w.ms, full[i + 1] && full[i + 1].ms === addDays(w.ms, 7) ? full[i + 1] : null]));
-  const metriche = [['kcal', 'Kcal', 100, 'kcal'], ['c', 'Carboidrati', 50, 'g'], ['gkg', 'Proteine g/kg', 0.2, 'g/kg'], ['s', 'Saturi', 5, 'g']];
-  const calc = (k, lag) => {
-    const xs = [], ys = [];
-    for (const w of full) {
-      const t = lag ? next.get(w.ms) : w;
-      if (w.n < 4 || w[k] === null || !t || t.delta === null) continue;
-      xs.push(w[k]); ys.push(t.delta);
-    }
-    const c = xs.length >= 4 ? pearson(xs, ys) : null;
-    return c && c.r !== null ? c : null;
-  };
-  const rows = metriche.map(([k, label, unit, u]) => ({ k, label, unit, u, stessa: calc(k, false), dopo: calc(k, true) }));
-  const n = Math.max(...rows.map(r => Math.max(r.stessa?.n || 0, r.dopo?.n || 0)));
-  if (n < 4) {
-    return `<h3 class="pz-h3">Cosa muove il tuo peso</h3><p class="muted small">Servono almeno 4 settimane complete con pesate e almeno 4 giorni di diario ciascuna: per ora ${n}. Lavoro per settimane perché giorno per giorno è quasi tutto acqua e sale.</p>`;
-  }
-  const rc = c => (c ? `<b>${fmtSigned(c.r, 2).replace('±', '')}</b> <span class="muted">${corrLabel(c.r)}</span>` : '<span class="muted">–</span>');
-  const kc = rows[0].dopo || rows[0].stessa;
-  const frase = kc && Math.abs(kc.r) >= 0.2
-    ? `<p class="small">Nelle tue settimane, <b>100 kcal al giorno in più</b> vanno insieme a <b>${fmtSigned(kc.slope * 100, 2)} kg</b> di tendenza ${rows[0].dopo ? 'la settimana dopo' : 'nella stessa settimana'} (r su ${kc.n} settimane).</p>`
-    : '';
-  return `<h3 class="pz-h3">Cosa muove il tuo peso</h3>
-    <table class="pz-corr"><thead><tr><th></th><th>stessa settimana</th><th>settimana dopo</th></tr></thead>
-    <tbody>${rows.map(r => `<tr><th>${r.label}</th><td>${rc(r.stessa)}</td><td>${rc(r.dopo)}</td></tr>`).join('')}</tbody></table>
-    ${frase}
-    <p class="muted small">Correlazione (r, da −1 a +1) tra le medie della settimana e la variazione della tendenza. Positiva = più ne mangi, più sale il peso. I carboidrati muovono soprattutto acqua, quindi contano nella stessa settimana; le kcal pesano di più la settimana dopo. Con poche settimane i valori cambiano molto.</p>`;
-}
-
 async function renderHistory() {
   const end = todayStr();
   const days = state.histDays;
-  // con delle pesate chiedo anche i giorni del periodo della card Peso (il grafico in alto usa solo gli ultimi)
-  const fetchDays = Object.keys(state.pesi).length ? Math.max(days, state.pesoDays) : days;
-  const cacheKey = 'hist' + fetchDays;
+  const cacheKey = 'hist' + days;
   const draw = data => {
     // risposta vecchia (solo array di giorni) o nuova { days, giorni, mesi }
-    const all = Array.isArray(data) ? data : data.days;
-    const rows = all.slice(-days);
+    const rows = Array.isArray(data) ? data : data.days;
     const giorni = Array.isArray(data) ? data : (data.giorni || data.days);
     const mesi = Array.isArray(data) ? [] : (data.mesi || []);
     // giorno stimato: dal diario sul telefono se c'è (più aggiornato), altrimenti dal foglio
@@ -1702,33 +1212,10 @@ async function renderHistory() {
         <p class="muted small">Media sui giorni registrati${dal}: i giorni senza creatina contano 0.</p>
       </div>`;
     }
-    // card Peso: larga quanto lo spazio disponibile, così punti e testi non si deformano
-    const pz = $('#histPeso');
-    pz.innerHTML = '';
-    const PW = Math.max(260, Math.round(pz.clientWidth - 32)) || 320;
-    pz.innerHTML = pesoCardHtml(all, est, incl, PW);
-    $$('#pesoRange button').forEach(b => {
-      b.onclick = () => {
-        state.pesoDays = Number(b.dataset.d);
-        store.set('pesoDays', state.pesoDays);
-        renderHistory();
-      };
-    });
-    const pctx = pesoCtx();
-    const pesoTxt = d => (state.pesi[d] && state.pesi[d].peso ? `<small class="pz-txt">⚖ ${fmtKg(state.pesi[d].peso)} kg</small>` : '');
-    /* peso dei mesi: media delle pesate e variazione della tendenza (come nella scheda Mesi) */
-    const pesoMese = k => {
-      const mese = pctx.w.filter(x => x.date.slice(0, 7) === k);
-      if (!mese.length) return '';
-      const prima = pctx.w.filter(x => x.date.slice(0, 7) < k).pop();
-      const media = mese.reduce((a, x) => a + x.peso, 0) / mese.length;
-      const delta = prima || mese.length > 1 ? pctx.tm[mese[mese.length - 1].date] - (prima ? pctx.tm[prima.date] : pctx.tm[mese[0].date]) : null;
-      return `<small class="pz-txt">⚖ ${fmtKg(media)} kg${delta !== null ? ` · ${fmtSigned(delta)} kg` : ''}</small>`;
-    };
     // giorni non ancora condensati (dal più recente), poi i mesi condensati
     $('#histList').innerHTML = '<h2>Giorni</h2>' + giorni.slice().reverse().map(r => `<div class="li">
       <span><button data-date="${esc(r.date)}">${esc(prettyDate(r.date))}</button>${r.kcal && est(r) ? ' <span class="badge est">≈ stimato</span>' : ''}</span>
-      <span>${r.kcal ? fmt(r.kcal) + ' kcal · P ' + fmt(r.p) + ' C ' + fmt(r.c) + ' L ' + fmt(r.l) : crOf(r) > 0 ? '' : '<span class="muted">-</span>'}${crOf(r) > 0 ? `<small class="cr-txt">creatina ${fmtQ(crOf(r))} g</small>` : ''}${pesoTxt(r.date)}</span>
+      <span>${r.kcal ? fmt(r.kcal) + ' kcal · P ' + fmt(r.p) + ' C ' + fmt(r.c) + ' L ' + fmt(r.l) : crOf(r) > 0 ? '' : '<span class="muted">-</span>'}${crOf(r) > 0 ? `<small class="cr-txt">creatina ${fmtQ(crOf(r))} g</small>` : ''}</span>
     </div>`).join('');
     const box = $('#histMonths');
     box.hidden = !mesi.length;
@@ -1740,7 +1227,7 @@ async function renderHistory() {
     };
     box.innerHTML = mesi.length ? `<h2>Mesi</h2><p class="muted small">Media al giorno sui giorni registrati${incl ? '' : ' (senza i giorni stimati)'}. Dal 15 di ogni mese il mese precedente viene condensato qui.</p>` + mesi.map(m => `<div class="li month">
       <div><b>${esc(monthName(m.mese))}</b><small>${m.giorni} ${m.giorni === 1 ? 'giorno registrato' : 'giorni registrati'}${m.stimati ? ` · <span class="est-txt">${m.stimati} ${m.stimati === 1 ? 'stimato' : 'stimati'}</span>` : ''}</small></div>
-      <span>${mVal(m)}${m.creatina !== null && m.creatina !== undefined ? `<small class="cr-txt">creatina ${fmt(m.creatina, 1)} g/giorno</small>` : ''}${pesoMese(m.mese)}</span>
+      <span>${mVal(m)}${m.creatina !== null && m.creatina !== undefined ? `<small class="cr-txt">creatina ${fmt(m.creatina, 1)} g/giorno</small>` : ''}</span>
     </div>`).join('') : '';
     $$('#histEst button').forEach(b => {
       b.onclick = () => {
@@ -1758,10 +1245,9 @@ async function renderHistory() {
   else $('#histChart').innerHTML = '<p class="muted center">Caricamento…</p>';
   if (!configured()) return;
   try {
-    const data = await api('history', { days: fetchDays, end });
+    const data = await api('history', { days, end });
     const keep = { days: data.days, giorni: data.giorni || data.days, mesi: data.mesi || [] };
     store.set(cacheKey, keep);
-    applyServerPesi(data.pesi);
     if (state.view === 'history' && state.histDays === days) draw(keep);
   } catch (err) {
     if (!cached) $('#histChart').innerHTML = `<p class="muted center">${esc(err.message)}</p>`;
