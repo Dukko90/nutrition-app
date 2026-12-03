@@ -34,6 +34,20 @@ function normGoal(x) {
 function normGoals(g = {}) {
   return { kcal: normGoal(g.kcal), p: normGoal(g.p), c: normGoal(g.c), l: normGoal(g.l) };
 }
+/* Obiettivi per giorno della settimana: 7 obiettivi, 0 = lunedì … 6 = domenica.
+   Il giorno della settimana è quello del giorno del diario (che cambia alle 5, vedi todayStr). */
+const GIORNI = ['Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato', 'Domenica'];
+function normWeek(w, fallback) {
+  if (Array.isArray(w) && w.length === 7) return w.map(g => normGoals(g || {}));
+  const one = normGoals(fallback || {});
+  return GIORNI.map(() => normGoals(one));
+}
+/** 0 = lunedì … 6 = domenica, per una data 'YYYY-MM-DD'. */
+function weekdayIdx(s) { return (parseDate(s).getDay() + 6) % 7; }
+/** Obiettivi del giorno 'YYYY-MM-DD'. */
+function goalsFor(date) { return state.settimana[weekdayIdx(date)]; }
+function sameGoal(a, b) { return a.min === b.min && a.max === b.max; }
+function sameGoals(a, b) { return ['kcal', 'p', 'c', 'l'].every(k => sameGoal(a[k], b[k])); }
 function hasGoal(g) { return g.min !== null || g.max !== null; }
 function goalRef(g) { return g.max ?? g.min; }
 function goalText(g) {
@@ -57,7 +71,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-12-02.2';
+const APP_VERSION = '2026-12-03.1';
 const DAY_START_H = 5; // il giorno del diario cambia alle 5 del mattino (vedi todayStr)
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
@@ -67,7 +81,8 @@ const state = {
   pasti: store.get('pasti', DEFAULT_PASTI),
   preferiti: store.get('preferiti', []),  // abituali fissati a mano nel foglio (Impostazioni F:H)
   usati: store.get('usati', {}),          // abituali automatici dal foglio: { pasto: [{ alimento, quantita, giorni }] }
-  obiettivi: normGoals(store.get('obiettivi', {})),
+  // obiettivi da lunedì a domenica (prima del 03/12/2026 ce n'era uno solo: vale per tutti i giorni)
+  settimana: normWeek(store.get('obiettiviSettimana', null), store.get('obiettivi', {})),
   days: store.get('days', {}),          // { 'YYYY-MM-DD': [entry, ...] } dal server
   outbox: store.get('outbox', []),      // operazioni in attesa
   recent: store.get('recent', []),      // nomi usati di recente
@@ -343,6 +358,7 @@ function queue(op) {
 }
 
 async function flush() {
+  pushPendingGoals();
   if (state.syncing || !configured() || !state.outbox.length || !navigator.onLine) { updateSyncDot(); return; }
   state.syncing = true;
   updateSyncDot();
@@ -537,6 +553,32 @@ async function loadDay(date, retry = true) {
   }
 }
 
+/*
+ * Obiettivi dal foglio. Se un salvataggio non è arrivato al foglio (offline, o script vecchio
+ * senza gli obiettivi per giorno), quelli del telefono restano e vengono mandati appena lo script li accetta.
+ * Gli script vecchi mandano un solo obiettivo: vale per tutti i giorni.
+ */
+async function syncGoals(data) {
+  const pending = store.get('goalsPending', false);
+  if (Array.isArray(data.obiettiviSettimana)) {
+    if (!pending) state.settimana = normWeek(data.obiettiviSettimana);
+    else await pushPendingGoals();
+  } else if (!pending) {
+    state.settimana = normWeek(null, data.obiettivi);
+  }
+}
+
+let goalsPushing = false;
+/** Obiettivi salvati solo sul telefono: li manda al foglio (a ogni sincronizzazione, finché lo script non li accetta). */
+async function pushPendingGoals() {
+  if (goalsPushing || !store.get('goalsPending', false) || !configured() || !navigator.onLine) return;
+  goalsPushing = true;
+  try {
+    await api('setObiettivi', { settimana: state.settimana });
+    store.set('goalsPending', false);
+  } catch { /* offline o script vecchio: riprovo più tardi */ } finally { goalsPushing = false; }
+}
+
 async function loadCatalog(showToast = false) {
   if (!configured()) return false;
   try {
@@ -551,7 +593,7 @@ async function loadCatalog(showToast = false) {
     state.pasti = data.pasti.length ? data.pasti : DEFAULT_PASTI;
     state.preferiti = data.preferiti;
     if (data.usati && typeof data.usati === 'object') state.usati = data.usati; // gli script vecchi non li mandano
-    state.obiettivi = normGoals(data.obiettivi);
+    await syncGoals(data);
     if (data.giorniStimati && typeof data.giorniStimati === 'object') {
       // giorni segnati a mano nel foglio, più le scelte ancora in coda
       state.stimati = { ...data.giorniStimati };
@@ -566,7 +608,7 @@ async function loadCatalog(showToast = false) {
     store.set('pasti', state.pasti);
     store.set('preferiti', state.preferiti);
     store.set('usati', state.usati);
-    store.set('obiettivi', state.obiettivi);
+    store.set('obiettiviSettimana', state.settimana);
     // il template del foglio vince, salvo una modifica ancora in coda
     if (Array.isArray(data.template) && !state.outbox.some(o => o.type === 'template')) {
       state.template = data.template;
@@ -692,7 +734,7 @@ function render() {
 function renderDay() {
   const entries = entriesFor(state.date);
   const tot = sum(entries);
-  const g = state.obiettivi;
+  const g = goalsFor(state.date); // obiettivi del giorno della settimana del giorno aperto
 
   // Anello kcal: si riempie verso il massimo (o il minimo se c'è solo quello)
   const C = 326.7;
@@ -1146,29 +1188,45 @@ async function renderHistory() {
     const crOf = r => (state.days[r.date]
       ? state.days[r.date].reduce((a, e) => a + (isCreatina(e.alimento) ? Number(e.quantita) || 0 : 0), 0)
       : Number(r.cr) || 0);
-    const g = state.obiettivi;
-    const gk = g.kcal;
-    const max = Math.max(gk.max || 0, gk.min || 0, ...rows.map(r => r.kcal), 500) * 1.1;
+    // ogni giorno ha l'obiettivo kcal del suo giorno della settimana: fascia, linee e colore della barra sono per giorno
+    const gkOf = r => goalsFor(r.date).kcal;
+    const max = Math.max(...rows.map(r => Math.max(gkOf(r).max || 0, gkOf(r).min || 0, r.kcal)), 500) * 1.1;
     const W = 320, H = 190, padB = 22, padT = 8;
     const bw = W / rows.length;
     const y = v => padT + (H - padB - padT) * (1 - v / max);
     let svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
-    if (gk.min !== null && gk.max !== null) {
-      svg += `<rect class="goal-band" x="0" width="${W}" y="${y(gk.max)}" height="${y(gk.min) - y(gk.max)}"/>`;
-    }
+    /* Tratti dell'obiettivo: giorni vicini con lo stesso valore diventano un tratto unico
+       (con lo stesso obiettivo tutta la settimana è una linea sola, come prima). */
+    const runs = val => {
+      const out = [];
+      rows.forEach((r, i) => {
+        const v = val(gkOf(r));
+        const last = out[out.length - 1];
+        if (v === null) return;
+        if (last && last.v === v && last.to === i) last.to = i + 1; else out.push({ v, from: i, to: i + 1 });
+      });
+      return out;
+    };
     rows.forEach((r, i) => {
+      const gk = gkOf(r);
+      if (gk.min !== null && gk.max !== null) {
+        svg += `<rect class="goal-band" x="${i * bw}" width="${bw + 0.5}" y="${y(gk.max)}" height="${y(gk.min) - y(gk.max)}"/>`;
+      }
+    });
+    rows.forEach((r, i) => {
+      const gk = gkOf(r);
       const x = i * bw + bw * 0.15, w = bw * 0.7;
       const top = r.kcal ? y(r.kcal) : H - padB - 2;
       const bst = r.kcal ? goalState(r.kcal, gk) : null;
       const e = r.kcal && est(r);
-      svg += `<rect class="bar${r.kcal ? '' : ' zero'}${bst ? ' ' + bst : ''}${e ? ' est' : ''}" x="${x}" y="${top}" width="${w}" height="${H - padB - top}" rx="2"><title>${esc(r.date)}: ${fmt(r.kcal)} kcal${e ? ' (stimato)' : ''}</title></rect>`;
+      svg += `<rect class="bar${r.kcal ? '' : ' zero'}${bst ? ' ' + bst : ''}${e ? ' est' : ''}" x="${x}" y="${top}" width="${w}" height="${H - padB - top}" rx="2"><title>${esc(r.date)}: ${fmt(r.kcal)} kcal${hasGoal(gk) ? ' (obiettivo ' + goalText(gk) + ')' : ''}${e ? ' (stimato)' : ''}</title></rect>`;
       const step = rows.length > 14 ? 5 : rows.length > 7 ? 2 : 1;
       if (i % step === 0 || i === rows.length - 1) {
         svg += `<text x="${x + w / 2}" y="${H - 6}" text-anchor="middle">${parseDate(r.date).getDate()}</text>`;
       }
     });
-    if (gk.max !== null) svg += `<line class="goal" x1="0" x2="${W}" y1="${y(gk.max)}" y2="${y(gk.max)}"/>`;
-    if (gk.min !== null) svg += `<line class="goal min" x1="0" x2="${W}" y1="${y(gk.min)}" y2="${y(gk.min)}"/>`;
+    runs(gk => gk.max).forEach(t => { svg += `<line class="goal" x1="${t.from * bw}" x2="${t.to * bw}" y1="${y(t.v)}" y2="${y(t.v)}"/>`; });
+    runs(gk => gk.min).forEach(t => { svg += `<line class="goal min" x1="${t.from * bw}" x2="${t.to * bw}" y1="${y(t.v)}" y2="${y(t.v)}"/>`; });
     svg += '</svg>';
     $('#histChart').innerHTML = svg;
     const dm = d => parseDate(d).toLocaleDateString('it-IT', { day: 'numeric', month: 'long' });
@@ -1266,11 +1324,7 @@ async function renderHistory() {
 function renderSettings() {
   $('#cfgUrl').value = state.cfg.url;
   $('#cfgToken').value = state.cfg.token;
-  const g = state.obiettivi;
-  ['kcal', 'p', 'c', 'l'].forEach(k => {
-    $(`#g-${k}-min`).value = g[k].min ?? '';
-    $(`#g-${k}-max`).value = g[k].max ?? '';
-  });
+  renderGoals(true);
   const at = store.get('catalogAt', 0);
   $('#cfgStatus').textContent = configured()
     ? `${state.foods.length} voci in catalogo${at ? ', aggiornato ' + new Date(at).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' }) : ''}.`
@@ -1278,6 +1332,88 @@ function renderSettings() {
   renderTemplate();
   updateSyncDot();
   $('#appVersion').textContent = APP_VERSION;
+}
+
+/* ------------------------------------------------------------------ */
+/* Obiettivi per giorno della settimana (Impostazioni)                 */
+/* ------------------------------------------------------------------ */
+
+/* La bozza tiene le modifiche di tutti i giorni; "Salva obiettivi" le salva tutte insieme. */
+const goalUi = { draft: null, sel: 0 };
+const WEEK_COPY = { all: [0, 1, 2, 3, 4, 5, 6], wk: [0, 1, 2, 3, 4], we: [5, 6] };
+
+function goalSummary(g) {
+  const parts = [];
+  if (hasGoal(g.kcal)) parts.push(goalText(g.kcal) + ' kcal');
+  [['p', 'P'], ['c', 'C'], ['l', 'L']].forEach(([k, l]) => { if (hasGoal(g[k])) parts.push(`${l} ${goalText(g[k])}`); });
+  return parts.length ? parts.join(' · ') : 'nessun obiettivo';
+}
+
+/** Dai campi alla bozza del giorno scelto. */
+function readGoalInputs() {
+  const raw = {};
+  ['kcal', 'p', 'c', 'l'].forEach(k => { raw[k] = { min: $(`#g-${k}-min`).value, max: $(`#g-${k}-max`).value }; });
+  goalUi.draft[goalUi.sel] = normGoals(raw);
+}
+
+function renderGoals(reset = false) {
+  const today = weekdayIdx(todayStr());
+  if (reset || !goalUi.draft) {
+    goalUi.draft = state.settimana.map(g => normGoals(g));
+    goalUi.sel = today;
+  }
+  const sel = goalUi.sel;
+  $('#goalDays').innerHTML = GIORNI.map((n, i) =>
+    `<button data-i="${i}" class="${i === sel ? 'on' : ''}${i === today ? ' today' : ''}" aria-label="${n}">${n.slice(0, 3)}</button>`).join('');
+  const g = goalUi.draft[sel];
+  ['kcal', 'p', 'c', 'l'].forEach(k => {
+    $(`#g-${k}-min`).value = g[k].min ?? '';
+    $(`#g-${k}-max`).value = g[k].max ?? '';
+  });
+  $('#goalCopy').innerHTML = `<span>Copia ${GIORNI[sel].toLowerCase()} su:</span>
+    <button data-to="all">Tutti i giorni</button><button data-to="wk">Lun–Ven</button><button data-to="we">Sab–Dom</button>`;
+  renderGoalWeek();
+}
+
+/** Riepilogo della settimana (tocco = scegli il giorno) e avviso delle modifiche non salvate. */
+function renderGoalWeek() {
+  const today = weekdayIdx(todayStr());
+  $('#goalWeek').innerHTML = goalUi.draft.map((g, i) => `<button class="li${i === goalUi.sel ? ' on' : ''}" data-i="${i}">
+      <b>${GIORNI[i].slice(0, 3)}${i === today ? '<small>oggi</small>' : ''}</b><span>${esc(goalSummary(g))}</span>
+    </button>`).join('');
+  $('#goalDirty').hidden = goalUi.draft.every((g, i) => sameGoals(g, state.settimana[i]));
+}
+
+function selectGoalDay(i) {
+  if (!goalUi.draft || i === goalUi.sel) return;
+  readGoalInputs();
+  goalUi.sel = i;
+  renderGoals();
+}
+
+async function saveGoals() {
+  readGoalInputs();
+  const bad = goalUi.draft.findIndex(g => Object.values(g).some(x => x.min !== null && x.max !== null && x.min > x.max));
+  if (bad >= 0) {
+    goalUi.sel = bad;
+    renderGoals();
+    toast(`${GIORNI[bad]}: il minimo non può superare il massimo`);
+    return;
+  }
+  state.settimana = goalUi.draft.map(g => normGoals(g));
+  store.set('obiettiviSettimana', state.settimana);
+  renderGoalWeek();
+  if (!configured()) { toast('Obiettivi salvati sul telefono'); return; }
+  try {
+    await api('setObiettivi', { settimana: state.settimana });
+    store.set('goalsPending', false);
+    toast('Obiettivi salvati');
+  } catch (err) {
+    store.set('goalsPending', true); // li rimando al prossimo aggiornamento del catalogo
+    toast(/sconosciuta/i.test(err.message)
+      ? 'Salvati sul telefono: per il foglio serve la nuova versione dello script'
+      : 'Salvati sul telefono, li mando al foglio appena possibile');
+  }
 }
 
 function switchView(v) {
@@ -2326,21 +2462,19 @@ function bind() {
     }
   };
   $('#cfgRefresh').onclick = async () => { await loadCatalog(true); renderSettings(); };
-  $('#goalsSave').onclick = async () => {
-    const raw = {};
-    ['kcal', 'p', 'c', 'l'].forEach(k => {
-      raw[k] = { min: $(`#g-${k}-min`).value, max: $(`#g-${k}-max`).value };
-    });
-    const g = normGoals(raw);
-    const bad = Object.entries(g).find(([, x]) => x.min !== null && x.max !== null && x.min > x.max);
-    if (bad) { toast('Il minimo non può superare il massimo'); return; }
-    state.obiettivi = g;
-    store.set('obiettivi', g);
-    try {
-      if (configured()) await api('setGoals', { obiettivi: g });
-      toast('Obiettivi salvati');
-    } catch (err) { toast('Salvati sul telefono, non nel foglio: ' + err.message); }
+  $('#goalsSave').onclick = () => saveGoals();
+  $('#goalDays').onclick = e => { const b = e.target.closest('button'); if (b) selectGoalDay(Number(b.dataset.i)); };
+  $('#goalWeek').onclick = e => { const b = e.target.closest('button'); if (b) selectGoalDay(Number(b.dataset.i)); };
+  $('#goalCopy').onclick = e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    readGoalInputs();
+    const src = goalUi.draft[goalUi.sel];
+    WEEK_COPY[b.dataset.to].forEach(i => { goalUi.draft[i] = normGoals(src); });
+    renderGoalWeek();
+    toast(`Copiato su ${b.textContent.toLowerCase()}: tocca Salva obiettivi per confermare`);
   };
+  $$('.goals input').forEach(inp => inp.addEventListener('input', () => { readGoalInputs(); renderGoalWeek(); }));
   $('#syncNow').onclick = () => { flush(); loadDay(state.date); };
   $('#tplAdd').onclick = () => openAdd(defaultMeal(), '', addToTemplate);
   $('#tplFromDay').onclick = () => templateFromDay(state.date);

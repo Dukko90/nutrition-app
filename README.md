@@ -22,7 +22,8 @@ index.html, app.js, sw.js                    apps-script/Code.gs          Nutrit
 | Ingredienti | Righe ricetta → ingrediente → quantità (della ricetta intera). Gli ingredienti non presenti in Alimenti sono evidenziati in rosso |
 | Mesi | Una riga per ogni mese condensato: giorni registrati, giorni stimati, media al giorno, media al giorno senza i giorni stimati, creatina al giorno e totali di kcal, macro e creatina (si crea da sola alla prima condensazione) |
 | Archivio | Le righe del Diario dei mesi condensati, con le stesse colonne (si crea da sola) |
-| Impostazioni | Obiettivi giornalieri come minimo e/o massimo (celle gialle: solo minimo = quota da superare, solo massimo = tetto, entrambi = intervallo), elenco pasti, alimenti abituali per pasto, template di inizio giorno (colonne J:L: pasto, alimento, quantità abituale), giorni stimati segnati a mano (colonne N:O: data, sì/no) |
+| Obiettivi | Un obiettivo per ogni giorno della settimana (righe 5–11, da lunedì a domenica; C:J = minimo e massimo di kcal, proteine, carboidrati, lipidi; celle gialle: solo minimo = quota da superare, solo massimo = tetto, entrambi = intervallo, vuote = nessun obiettivo). Il giorno della settimana è quello del diario, che cambia alle 5 del mattino. Dall'app: Impostazioni > Obiettivi per giorno |
+| Impostazioni | Elenco pasti, alimenti abituali per pasto, template di inizio giorno (colonne J:L: pasto, alimento, quantità abituale), giorni stimati segnati a mano (colonne N:O: data, sì/no) |
 
 Per aggiungere una ricetta: dall'app (**Ricettario → + Ricetta**), oppure a mano scrivendo gli ingredienti in **Ingredienti** (con il nome della ricetta nella colonna A) e una riga con nome e porzioni in **Ricette**. I valori si calcolano da soli; una ricetta scritta a mano l'app la vede al prossimo "Aggiorna catalogo".
 

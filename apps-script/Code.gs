@@ -220,8 +220,10 @@ function handle_(req) {
         return json_({ ok: true, deleted: withLock_(() => delete_(req.id)) });
       case 'addFood':
         return json_({ ok: true, food: withLock_(() => addFood_(req.food || {})) });
-      case 'setGoals':
-        return json_({ ok: true, obiettivi: withLock_(() => setGoals_(req.obiettivi || {})) });
+      case 'setObiettivi': // { settimana: [7 obiettivi, da lunedì a domenica] }
+        return json_(Object.assign({ ok: true }, withLock_(() => setObiettivi_(req.settimana))));
+      case 'setGoals': // app vecchie: un solo obiettivo, vale per tutti i giorni
+        return json_(Object.assign({ ok: true }, withLock_(() => setObiettivi_(null, req.obiettivi || {}))));
       case 'setPasti':
         return json_(Object.assign({ ok: true }, withLock_(() => setPasti_(req.pasti, req.mappa))));
       case 'setTemplate':
@@ -410,9 +412,8 @@ function compute_(food, qty) {
 function bootstrap_() {
   const cat = catalog_();
   const imp = sheet_(SH.IMPOSTAZIONI);
-  // obiettivi: colonna C = minimo, D = massimo (vuoto = nessun limite)
-  const lim = v => (v === '' || v === null ? null : num_(v));
-  const goals = imp.getRange('C3:D6').getValues().map(r => ({ min: lim(r[0]), max: lim(r[1]) }));
+  // obiettivi: uno per giorno della settimana (scheda Obiettivi), più quelli di oggi per le app vecchie
+  const settimana = obiettiviSettimana_(imp);
   const pasti = pastiFoglio_(imp);
   const preferiti = preferiti_(imp);
   // ingredienti di ogni ricetta, per il pannello "Modifica ricetta" dell'app
@@ -422,7 +423,8 @@ function bootstrap_() {
     foods: cat.foods,
     pasti: pasti,
     preferiti: preferiti,
-    obiettivi: { kcal: goals[0], p: goals[1], c: goals[2], l: goals[3] },
+    obiettivi: settimana[giornoSett_(oggi_())],
+    obiettiviSettimana: settimana,
     template: template_(imp),
     giorniStimati: segnati_(imp),
     usati: usati_(cat),
@@ -1728,15 +1730,124 @@ function setPasso_(nome, passo) {
   throw new Error('"' + nome + '" non è negli Alimenti né nelle Ricette');
 }
 
-function setGoals_(g) {
-  const cell = v => (v === '' || v === null || v === undefined || isNaN(Number(v)) ? '' : Number(v));
-  const keys = ['kcal', 'p', 'c', 'l'];
-  const vals = keys.map(k => {
-    const x = g[k] || {};
-    return typeof x === 'object' ? [cell(x.min), cell(x.max)] : ['', cell(x)];
-  });
-  sheet_(SH.IMPOSTAZIONI).getRange('C3:D6').setValues(vals);
+/* ------------------------------------------------------------------ */
+/* Obiettivi per giorno della settimana (03/12/2026)                   */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Scheda Obiettivi: righe 5-11 = lunedì…domenica; C:D kcal, E:F proteine, G:H carboidrati, I:J lipidi
+ * (in ogni coppia minimo, massimo; vuoto = nessun limite). Il giorno della settimana è quello del
+ * giorno del diario, che cambia alle 5 del mattino (oggi_).
+ * Prima c'era un solo obiettivo in Impostazioni B2:D6: se la scheda manca si usa quello per tutti i giorni,
+ * e la prima volta che la scheda c'è il vecchio blocco viene tolto da Impostazioni.
+ */
+const OBIETTIVI = { NOME: 'Obiettivi', RIGA: 5, COL: 3 };
+const GOAL_KEYS = ['kcal', 'p', 'c', 'l'];
+const GIORNI_SETT = ['Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato', 'Domenica'];
+const VECCHI_OBIETTIVI = 'Obiettivi giornalieri'; // titolo del vecchio blocco in Impostazioni B2
+
+/** 0 = lunedì … 6 = domenica, per una data yyyy-MM-dd. */
+function giornoSett_(d) {
+  return (parseDate_(d).getDay() + 6) % 7;
+}
+
+function limite_(v) {
+  return v === '' || v === null || v === undefined ? null : num_(v);
+}
+
+/** Riga di 8 celle (min, max per kcal, p, c, l) → { kcal: {min, max}, ... }. */
+function rigaObiettivi_(r) {
   const out = {};
-  keys.forEach((k, i) => { out[k] = { min: vals[i][0] === '' ? null : vals[i][0], max: vals[i][1] === '' ? null : vals[i][1] }; });
+  GOAL_KEYS.forEach((k, i) => { out[k] = { min: limite_(r[2 * i]), max: limite_(r[2 * i + 1]) }; });
   return out;
+}
+
+/** I 7 obiettivi, da lunedì a domenica. */
+function obiettiviSettimana_(imp) {
+  const s = ss_().getSheetByName(OBIETTIVI.NOME);
+  imp = imp || sheet_(SH.IMPOSTAZIONI);
+  if (!s) {
+    // scheda non ancora creata: il vecchio obiettivo unico (se c'è) vale per tutti i giorni
+    const vecchio = vecchiObiettivi_(imp);
+    const riga = vecchio ? [].concat.apply([], vecchio) : ['', '', '', '', '', '', '', ''];
+    return GIORNI_SETT.map(() => rigaObiettivi_(riga));
+  }
+  if (vecchiObiettivi_(imp)) togliVecchiObiettivi_(imp);
+  return s.getRange(OBIETTIVI.RIGA, OBIETTIVI.COL, 7, 2 * GOAL_KEYS.length).getValues().map(rigaObiettivi_);
+}
+
+/** Il vecchio blocco Impostazioni C3:D6 ([[min, max] x 4]) se è ancora lì, altrimenti null. */
+function vecchiObiettivi_(imp) {
+  if (String(imp.getRange('B2').getValue()).trim() !== VECCHI_OBIETTIVI) return null;
+  return imp.getRange('C3:D6').getValues();
+}
+
+/** Toglie il vecchio blocco degli obiettivi da Impostazioni (B2:D6 e la nota sui minimi e massimi). */
+function togliVecchiObiettivi_(imp) {
+  imp.getRange('B2:D6').clear();
+  imp.getRange('B2').setValue('Obiettivi: nella scheda Obiettivi, uno per ogni giorno della settimana')
+    .setFontColor('#59636e').setFontStyle('italic');
+  const last = Math.min(imp.getLastRow(), 60);
+  if (last < 8) return;
+  const note = imp.getRange(8, 2, last - 7, 1).getValues();
+  note.forEach((r, i) => {
+    if (String(r[0]).indexOf('Solo minimo') === 0) imp.getRange(8 + i, 2).clearContent();
+  });
+}
+
+/**
+ * Salva gli obiettivi: settimana = 7 obiettivi da lunedì a domenica,
+ * oppure (app vecchie) uno solo che vale per tutti i giorni.
+ */
+function setObiettivi_(settimana, unico) {
+  const cell = v => (v === '' || v === null || v === undefined || isNaN(Number(v)) || Number(v) <= 0 ? '' : Number(v));
+  const riga = g => {
+    g = g || {};
+    return [].concat.apply([], GOAL_KEYS.map(k => {
+      const x = g[k];
+      if (x && typeof x === 'object') return [cell(x.min), cell(x.max)];
+      return ['', cell(x)]; // un numero = tetto (formato vecchio)
+    }));
+  };
+  let vals;
+  if (Array.isArray(settimana)) {
+    if (settimana.length !== 7) throw new Error('Servono 7 giorni di obiettivi, da lunedì a domenica');
+    vals = settimana.map(riga);
+  } else {
+    const r = riga(unico);
+    vals = GIORNI_SETT.map(() => r.slice());
+  }
+  vals.forEach((r, i) => {
+    for (let k = 0; k < r.length; k += 2) {
+      if (r[k] !== '' && r[k + 1] !== '' && r[k] > r[k + 1]) {
+        throw new Error(GIORNI_SETT[i] + ': il minimo non può superare il massimo');
+      }
+    }
+  });
+  const imp = sheet_(SH.IMPOSTAZIONI);
+  const s = ss_().getSheetByName(OBIETTIVI.NOME) || creaObiettivi_();
+  s.getRange(OBIETTIVI.RIGA, OBIETTIVI.COL, 7, 2 * GOAL_KEYS.length).setValues(vals);
+  if (vecchiObiettivi_(imp)) togliVecchiObiettivi_(imp);
+  const out = vals.map(rigaObiettivi_);
+  return { settimana: out, obiettivi: out[giornoSett_(oggi_())] };
+}
+
+/** Crea la scheda Obiettivi (dopo Impostazioni), se manca: titolo, intestazioni, giorni. */
+function creaObiettivi_() {
+  const ss = ss_();
+  const imp = sheet_(SH.IMPOSTAZIONI);
+  const s = ss.insertSheet(OBIETTIVI.NOME, imp.getIndex());
+  s.setHiddenGridlines(true);
+  s.getRange('B2').setValue('Obiettivi per giorno della settimana').setFontWeight('bold').setFontSize(14);
+  s.getRange('B3:J3').setValues([['', 'Kcal', '', 'Proteine (g)', '', 'Carboidrati (g)', '', 'Lipidi (g)', '']]);
+  s.getRange('B4:J4').setValues([['Giorno', 'Minimo', 'Massimo', 'Minimo', 'Massimo', 'Minimo', 'Massimo', 'Minimo', 'Massimo']]);
+  s.getRange('B3:J4').setFontColor('#ffffff').setFontWeight('bold').setBackground('#24292f').setHorizontalAlignment('center');
+  s.getRange(OBIETTIVI.RIGA, 2, 7, 1).setValues(GIORNI_SETT.map(g => [g])).setFontWeight('bold');
+  s.getRange(OBIETTIVI.RIGA, OBIETTIVI.COL, 7, 8).setBackground('#fff8c5').setHorizontalAlignment('center').setNumberFormat('#,##0');
+  s.getRange(OBIETTIVI.RIGA + 8, 2).setValue('Celle gialle: da compilare. Solo minimo = quota da superare, solo massimo = quota da non superare, entrambi = intervallo. Il giorno cambia alle 5 del mattino.')
+    .setFontColor('#59636e');
+  s.setColumnWidth(1, 24);
+  s.setColumnWidth(2, 140);
+  for (let c = 3; c <= 10; c++) s.setColumnWidth(c, 90);
+  return s;
 }

@@ -89,8 +89,9 @@
         <p class="muted" id="cfgStatus"></p>
       </div>
       <div class="card">
-        <h2>Obiettivi giornalieri</h2>
-        <p class="muted small">Solo minimo = quota da superare · solo massimo = quota da non superare · entrambi = intervallo. Lascia vuoto ciò che non ti serve.</p>
+        <h2>Obiettivi per giorno</h2>
+        <p class="muted small">Ogni giorno della settimana ha i suoi obiettivi (il giorno cambia alle 5 del mattino). Solo minimo = quota da superare · solo massimo = quota da non superare · entrambi = intervallo. Lascia vuoto ciò che non ti serve.</p>
+        <div class="seg wd-seg" id="goalDays"></div>
         <div class="goals">
           <span></span><span class="gh">Minimo</span><span class="gh">Massimo</span>
           <span class="gl">Kcal</span><input id="g-kcal-min" type="number" inputmode="decimal"><input id="g-kcal-max" type="number" inputmode="decimal">
@@ -98,7 +99,10 @@
           <span class="gl">Carboidrati (g)</span><input id="g-c-min" type="number" inputmode="decimal"><input id="g-c-max" type="number" inputmode="decimal">
           <span class="gl">Lipidi (g)</span><input id="g-l-min" type="number" inputmode="decimal"><input id="g-l-max" type="number" inputmode="decimal">
         </div>
+        <div class="goal-copy" id="goalCopy"></div>
         <button class="btn" id="goalsSave">Salva obiettivi</button>
+        <p class="muted small goal-dirty" id="goalDirty" hidden>Modifiche non ancora salvate.</p>
+        <div class="list goal-week" id="goalWeek"></div>
       </div>
       <div class="card">
         <h2>Template di inizio giorno</h2>
