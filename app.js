@@ -71,7 +71,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-12-03.1';
+const APP_VERSION = '2026-12-04.1';
 const DAY_START_H = 5; // il giorno del diario cambia alle 5 del mattino (vedi todayStr)
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
@@ -1382,6 +1382,26 @@ function renderGoalWeek() {
       <b>${GIORNI[i].slice(0, 3)}${i === today ? '<small>oggi</small>' : ''}</b><span>${esc(goalSummary(g))}</span>
     </button>`).join('');
   $('#goalDirty').hidden = goalUi.draft.every((g, i) => sameGoals(g, state.settimana[i]));
+  renderGoalAvg();
+}
+
+/*
+ * Media settimanale degli obiettivi (richiesta di Giulio 04/12): per kcal e macro, media dei minimi
+ * e dei massimi dei giorni che li hanno. Se un limite non c'è tutti i giorni, accanto è scritto su quanti.
+ */
+function renderGoalAvg() {
+  const rows = [['kcal', 'Kcal', ''], ['p', 'Proteine', ' g'], ['c', 'Carboidrati', ' g'], ['l', 'Lipidi', ' g']].map(([k, label, u]) => {
+    const avg = side => {
+      const v = goalUi.draft.map(g => g[k][side]).filter(x => x !== null);
+      return v.length ? { val: Math.round(v.reduce((a, x) => a + x, 0) / v.length), n: v.length } : null;
+    };
+    const mn = avg('min'), mx = avg('max');
+    const g = { min: mn ? mn.val : null, max: mx ? mx.val : null };
+    const days = [mn, mx].filter(x => x && x.n < 7).map(x => x.n);
+    const note = days.length ? `<small>su ${Math.max(...days)} ${Math.max(...days) === 1 ? 'giorno' : 'giorni'}</small>` : '';
+    return `<div><span>${label}</span><b>${hasGoal(g) ? goalText(g) + u : '–'}</b>${note}</div>`;
+  });
+  $('#goalAvg').innerHTML = `<h3>Media settimanale</h3><div class="goal-avg-grid">${rows.join('')}</div>`;
 }
 
 function selectGoalDay(i) {
