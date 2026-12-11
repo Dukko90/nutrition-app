@@ -96,10 +96,14 @@ function sheet_(name) {
   return s;
 }
 
-/** Numero da una cella o da un campo (accetta la virgola); vuoto o non valido = null. */
+/**
+ * Numero da una cella o da un campo; vuoto o non valido = null. Punto decimale e virgole delle
+ * migliaia (1,250.5); una virgola da sola vale come decimale (42,5 = 42.5).
+ */
 function numOrNull_(v) {
   if (v === '' || v === null || v === undefined) return null;
-  const n = typeof v === 'number' ? v : Number(String(v).replace(',', '.'));
+  const s = String(v).trim();
+  const n = typeof v === 'number' ? v : Number(/^-?\d{1,3}(,\d{3})+(\.\d*)?$/.test(s) ? s.replace(/,/g, '') : s.replace(',', '.'));
   return isFinite(n) ? n : null;
 }
 
