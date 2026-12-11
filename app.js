@@ -71,7 +71,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-12-04.1';
+const APP_VERSION = '2026-12-11.1';
 const DAY_START_H = 5; // il giorno del diario cambia alle 5 del mattino (vedi todayStr)
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
@@ -205,6 +205,76 @@ function sum(entries) {
     kcal: a.kcal + (e.kcal || 0), p: a.p + (e.p || 0), c: a.c + (e.c || 0), l: a.l + (e.l || 0),
   }), { kcal: 0, p: 0, c: 0, l: 0 });
 }
+/* ------------------------------------------------------------------ */
+/* Fonti proteiche                                                     */
+/* ------------------------------------------------------------------ */
+
+/* Gruppi dalla categoria dell'alimento; tutto il resto è "Altro". Il colore (pf-…) è fisso per gruppo. */
+const FONTI = {
+  'latticini': ['Latticini', 'latte'],
+  'carne e salumi': ['Carne e salumi', 'carne'],
+  'pesce': ['Pesce', 'pesce'],
+  'uova': ['Uova', 'uova'],
+  'integratori e barrette': ['Integratori e barrette', 'integr'],
+  'legumi': ['Legumi', 'legumi'],
+  'cereali e pane': ['Cereali e pane', 'cereali'],
+};
+const FONTE_ALTRO = ['Altro', 'altro'];
+
+/**
+ * Aggiunge ad acc { gruppo: grammi } le proteine di un alimento. Una ricetta si divide tra i suoi
+ * ingredienti in proporzione alle proteine che portano (con i valori attuali del catalogo).
+ */
+function addFonte(acc, nome, p, depth = 0) {
+  if (!(p > 0)) return;
+  const food = byName.get(norm(nome));
+  if (food && food.tipo === 'ricetta' && depth < 4) {
+    const parts = (food.ingredienti || []).map(i => {
+      const f = byName.get(norm(i.alimento));
+      return [i.alimento, f ? Math.max(compute(f, i.quantita).p || 0, 0) : 0];
+    });
+    const tot = parts.reduce((a, x) => a + x[1], 0);
+    if (tot > 0) { parts.forEach(([n, v]) => addFonte(acc, n, p * v / tot, depth + 1)); return; }
+  }
+  const [label] = (food && FONTI[norm(food.categoria)]) || FONTE_ALTRO;
+  acc[label] = (acc[label] || 0) + p;
+}
+
+/** Percentuali intere che sommano a 100 (metodo dei resti più grandi). */
+function percentuali(vals) {
+  const tot = vals.reduce((a, v) => a + v, 0);
+  const out = vals.map(v => Math.floor(v / tot * 100));
+  vals.map((v, i) => [v / tot * 100 - out[i], i]).sort((a, b) => b[0] - a[0])
+    .slice(0, 100 - out.reduce((a, v) => a + v, 0)).forEach(([, i]) => { out[i] += 1; });
+  return out;
+}
+
+/** Cerchio delle fonti proteiche. acc = { gruppo: grammi }; giorni = su quanti giorni fare la media. */
+function renderFonti(box, acc, giorni = 1, nota = '') {
+  const list = Object.entries(acc).sort((a, b) => (a[0] === 'Altro') - (b[0] === 'Altro') || b[1] - a[1]);
+  const tot = list.reduce((a, x) => a + x[1], 0);
+  box.hidden = !(tot > 0) && !nota;
+  if (box.hidden) return;
+  const head = `<h2>Fonti proteiche</h2>`, foot = nota ? `<p class="muted small prot-note">${esc(nota)}</p>` : '';
+  if (!(tot > 0)) { box.innerHTML = head + foot; return; }
+  const pct = percentuali(list.map(x => x[1]));
+  const cls = label => (Object.values(FONTI).find(f => f[0] === label) || FONTE_ALTRO)[1];
+  const pt = i => (pct[i] ? pct[i] + '%' : '<1%').replace('<', '&lt;');
+  const C = 2 * Math.PI * 48, gap = list.length > 1 ? 2 : 0;
+  let at = 0;
+  const arcs = list.map(([label, g], i) => {
+    const len = g / tot * C;
+    const arc = `<circle cx="60" cy="60" r="48" class="pf pf-${cls(label)}" stroke-dasharray="${Math.max(len - gap, 0.5)} ${C}" stroke-dashoffset="${-at}"><title>${esc(label)}: ${pt(i)}</title></circle>`;
+    at += len;
+    return arc;
+  }).join('');
+  box.innerHTML = `${head}<div class="prot-body">
+    <div class="ring-wrap prot-ring"><svg viewBox="0 0 120 120" class="ring" aria-hidden="true">${arcs}</svg>
+      <div class="ring-text"><div class="ring-kcal">${fmt(tot / giorni)} g</div><div class="ring-sub">${giorni > 1 ? 'al giorno' : 'proteine'}</div></div></div>
+    <div class="prot-legend">${list.map(([label, g], i) => `<div class="pl"><i class="pf-${cls(label)}"></i><span>${esc(label)}</span><small>${fmt(g / giorni)} g</small><b>${pt(i)}</b></div>`).join('')}</div>
+  </div>${foot}`;
+}
+
 /* Stime: alimenti di categoria "Stime" (pasti liberi stimati a occhio) e giorni stimati */
 function isStima(food) { return Boolean(food) && norm(food.categoria) === 'stime'; }
 function stimeFoods() {
@@ -771,6 +841,11 @@ function renderDay() {
     </div>`;
   }).join('');
 
+  // Fonti proteiche
+  const fonti = {};
+  entries.forEach(e => addFonte(fonti, e.alimento, Number(e.p)));
+  renderFonti($('#dayProt'), fonti);
+
   // Giorno stimato
   const est = dayStima(state.date, entries);
   const flag = $('#dayFlag');
@@ -1254,6 +1329,17 @@ async function renderHistory() {
         <div><b>${fmt(avg('c'))}</b><span>carboidrati g</span></div>
         <div><b>${fmt(avg('l'))}</b><span>lipidi g</span></div>
       </div>${crStats()}`;
+    // fonti proteiche degli stessi giorni della media: dal diario sul telefono se c'è, altrimenti dal foglio
+    const fonti = {};
+    let nFonti = 0, senzaFonti = 0;
+    used.forEach(r => {
+      if (state.days[r.date]) entriesFor(r.date).forEach(e => addFonte(fonti, e.alimento, Number(e.p)));
+      else if (r.prot) Object.entries(r.prot).forEach(([n, p]) => addFonte(fonti, n, p));
+      else { senzaFonti += 1; return; }
+      nFonti += 1;
+    });
+    renderFonti($('#histProt'), fonti, nFonti, senzaFonti
+      ? `Mancano ${senzaFonti === 1 ? '1 giorno' : senzaFonti + ' giorni'}: per averli tutti serve la nuova versione dello script.` : '');
     /*
      * Creatina: media dei grammi sui giorni registrati del periodo, con 0 nei giorni senza creatina.
      * Si conta dal primo giorno con creatina (o da tutto il periodo se era già presa nei mesi condensati).

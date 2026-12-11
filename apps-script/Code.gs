@@ -916,13 +916,16 @@ function history_(days, end) {
   const out = {};
   for (let d = parseDate_(from); fmtDate_(d) <= endStr; d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1)) {
     const k = fmtDate_(d);
-    out[k] = { date: k, kcal: 0, p: 0, c: 0, l: 0, n: 0, cr: 0 };
+    out[k] = { date: k, kcal: 0, p: 0, c: 0, l: 0, n: 0, cr: 0, prot: {} };
   }
   all.forEach(r => {
     const t = out[cellDate_(r[0])];
     if (!t || !r[3]) return;
     t.kcal += num_(r[6]); t.p += num_(r[7]); t.c += num_(r[8]); t.l += num_(r[9]); t.n += 1;
     if (isCreatina_(r[3])) t.cr += num_(r[4]);
+    // proteine per alimento, per il cerchio delle fonti proteiche (le raggruppa l'app)
+    const nome = String(r[3]).trim();
+    if (num_(r[7]) > 0) t.prot[nome] = (t.prot[nome] || 0) + num_(r[7]);
   });
   const keys = Object.keys(out).sort();
   const pick = k => {
@@ -931,7 +934,11 @@ function history_(days, end) {
       cr: round2_(t.cr), auto: Boolean(auto[k]), stimato: ctx.stimato(k, auto[k]) };
   };
   return {
-    days: keys.filter(k => k >= windowStart).map(pick),
+    days: keys.filter(k => k >= windowStart).map(k => {
+      const prot = {};
+      Object.keys(out[k].prot).forEach(nome => { prot[nome] = round2_(out[k].prot[nome]); });
+      return Object.assign(pick(k), { prot: prot });
+    }),
     giorni: keys.filter(k => k >= giorniStart).map(pick),
     mesi: Object.keys(mesi).sort().reverse().map(k => {
       const m = mesi[k];

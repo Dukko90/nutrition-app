@@ -513,3 +513,29 @@ input[type=search]::-webkit-search-cancel-button {
 .goal-avg-grid span { font-size: 12px; color: var(--muted); }
 .goal-avg-grid b { font-size: 16px; color: var(--text); }
 .goal-avg-grid small { font-size: 11px; color: var(--muted); }
+
+/* Fonti proteiche (11/12/2026): cerchio e legenda, un colore fisso per gruppo */
+:root {
+  --pf-latte: #257de0; --pf-carne: #f47230; --pf-pesce: #00b894; --pf-uova: #f2a600;
+  --pf-integr: #ee7fac; --pf-legumi: #008a17; --pf-cereali: #6a4ce2; --pf-altro: #8c959f;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --pf-latte: #338ced; --pf-carne: #e76624; --pf-pesce: #00a888; --pf-uova: #d28e05;
+    --pf-integr: #e24d8b; --pf-legumi: #0aac23; --pf-cereali: #9887ef; --pf-altro: #6e7681;
+  }
+}
+.pf-latte { --pf: var(--pf-latte); } .pf-carne { --pf: var(--pf-carne); } .pf-pesce { --pf: var(--pf-pesce); }
+.pf-uova { --pf: var(--pf-uova); } .pf-integr { --pf: var(--pf-integr); } .pf-legumi { --pf: var(--pf-legumi); }
+.pf-cereali { --pf: var(--pf-cereali); } .pf-altro { --pf: var(--pf-altro); }
+.prot-body { display: flex; align-items: center; gap: 16px; }
+.prot-ring { width: 112px; height: 112px; }
+.prot-ring .ring-kcal { font-size: 20px; }
+.pf { fill: none; stroke: var(--pf); stroke-width: 14; }
+.prot-legend { flex: 1; min-width: 0; display: grid; gap: 4px; font-size: 13px; }
+.pl { display: flex; align-items: center; gap: 8px; }
+.pl i { flex: none; width: 10px; height: 10px; border-radius: 3px; background: var(--pf); }
+.pl span { flex: 1; min-width: 0; line-height: 1.2; }
+.pl small { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.pl b { min-width: 36px; text-align: right; font-variant-numeric: tabular-nums; }
+.prot-note { margin: 10px 0 0; }
