@@ -22,6 +22,7 @@ index.html, app.js, sw.js                    apps-script/Code.gs          Nutrit
 | Ingredienti | Righe ricetta → ingrediente → quantità (della ricetta intera). Gli ingredienti non presenti in Alimenti sono evidenziati in rosso |
 | Mesi | Una riga per ogni mese condensato: giorni registrati, giorni stimati, media al giorno, media al giorno senza i giorni stimati, creatina al giorno e totali di kcal, macro e creatina (si crea da sola alla prima condensazione) |
 | Archivio | Le righe del Diario dei mesi condensati, con le stesse colonne (si crea da sola) |
+| Giorni | Una riga per giorno del diario: kcal, proteine, carboidrati, lipidi, *Stimato* (sì / vuoto), creatina e numero di voci. La scrive lo script, la legge Turboanalisi (vedi sotto). Non va modificata a mano |
 | Obiettivi | Un obiettivo per ogni giorno della settimana (righe 5–11, da lunedì a domenica; C:J = minimo e massimo di kcal, proteine, carboidrati, lipidi; celle gialle: solo minimo = quota da superare, solo massimo = tetto, entrambi = intervallo, vuote = nessun obiettivo). Il giorno della settimana è quello del diario, che cambia alle 5 del mattino. Dall'app: Impostazioni > Obiettivi per giorno |
 | Impostazioni | Elenco pasti, alimenti abituali per pasto, template di inizio giorno (colonne J:L: pasto, alimento, quantità abituale), giorni stimati segnati a mano (colonne N:O: data, sì/no) |
 
@@ -32,11 +33,11 @@ Per aggiungere una ricetta: dall'app (**Ricettario → + Ricetta**), oppure a ma
 ### 1. Backend Apps Script
 
 1. Apri il foglio **Nutrition Panel 2.0** → menu **Estensioni → Apps Script**.
-2. Sostituisci il contenuto di `Codice.gs` con quello di [`apps-script/Code.gs`](apps-script/Code.gs).
+2. Sostituisci il contenuto di `Codice.gs` con quello di [`apps-script/Code.gs`](apps-script/Code.gs) e aggiungi un secondo file `Comune.gs` con il contenuto di [`apps-script/Comune.gs`](apps-script/Comune.gs) (il codice comune alle tre app).
 3. Nelle **Impostazioni progetto** (icona ingranaggio) imposta il fuso orario *Europe/Rome* (oppure spunta "Mostra file manifest appsscript.json" e incolla [`apps-script/appsscript.json`](apps-script/appsscript.json)).
 4. Torna all'editor, scegli la funzione **`setup`** in alto e premi **Esegui**. Autorizza l'accesso al foglio. Nel log compare `TOKEN: ...`: copialo.
 5. (Facoltativo) Esegui **`test`**: il log deve mostrare il numero di alimenti e ricette.
-6. Scegli la funzione **`installaTrigger`** e premi **Esegui** (va fatto una volta sola): installa il trigger che ogni mattina condensa i mesi chiusi (vedi *Storico*) e quello del backup della domenica (vedi *Backup*). Se la esegui di nuovo non crea doppioni.
+6. Scegli la funzione **`inizializza`** e premi **Esegui** (va fatto una volta sola): crea la scheda **Giorni** e installa il trigger che ogni mattina condensa i mesi chiusi e ricostruisce Giorni (vedi *Storico*) e quello del backup della domenica (vedi *Backup*). Se la esegui di nuovo non crea doppioni.
 7. **Esegui il deployment → Nuovo deployment** → tipo **Applicazione web**:
    - Esegui come: **Me**
    - Chi ha accesso: **Chiunque**
@@ -104,7 +105,25 @@ Per cene, cenoni e feste in cui non riesci a segnare tutto:
 
 ## Aggiornare il backend
 
-Dopo aver modificato `Code.gs`: **Esegui il deployment → Gestisci deployment → modifica (matita) → Versione: Nuova versione → Esegui il deployment**. L'URL resta lo stesso.
+Lo pubblica Claude con `clasp` (carica `Code.gs` e `Comune.gs` e aggiorna il deployment esistente: l'URL resta lo stesso). A mano: incolla i due file, poi **Esegui il deployment → Gestisci deployment → modifica (matita) → Versione: Nuova versione → Esegui il deployment**.
+
+## File comuni alle tre app
+
+Nutrition Panel, Gym Tracker e Turboanalisi condividono alcuni file, **identici nei tre repository** (che stanno uno accanto all'altro, in `~/Projects`):
+
+| File | Cosa contiene |
+|---|---|
+| `comune.js` | Interfaccia: avvisi (toast), rotella dei pulsanti, pannello dal basso trascinabile, tastiera, date, salvataggio locale |
+| `apps-script/Comune.gs` | Backend: token, richieste POST, lock, lettura dei valori, backup settimanale, scheda Giorni |
+| `tests/fake-sheets.js`, `tests/e2e-base.cjs` | Fogli Google simulati e base delle prove nel browser |
+| `strumenti/comune.sh`, `strumenti/togli-funzioni.py` | Controllo delle copie e strumento di pulizia |
+
+Si cambiano in un repository e si ricopiano negli altri con `strumenti/comune.sh copia`; `strumenti/comune.sh` da solo controlla che siano uguali. Le funzioni che dipendono dall'app restano nel suo `app.js` / `Code.gs`.
+
+## Scheda Giorni (il collegamento con Turboanalisi)
+
+- Lo script tiene aggiornata la scheda **Giorni**: a ogni voce aggiunta, modificata o eliminata dall'app ricalcola solo quel giorno; ogni mattina, con la condensazione, la ricostruisce per intero (così prende anche le modifiche fatte a mano nel Diario). Se cambi la categoria di un alimento da o verso *Stime*, la ricostruisce subito.
+- Le regole del diario (giorni stimati, creatina, giorno che cambia alle 5) restano qui: Turboanalisi legge solo Giorni, cercando le colonne per nome. Si possono aggiungere colonne in fondo, ma i nomi delle colonne esistenti non vanno cambiati.
 
 ## Sicurezza
 
@@ -116,3 +135,11 @@ Dopo aver modificato `Code.gs`: **Esegui il deployment → Gestisci deployment �
 ## Sviluppo
 
 Nessuna build: sono file statici. Per provarla in locale `python3 -m http.server` nella cartella del repo.
+
+Test (Playwright è installato una volta sola in `~/.local/lib/node_modules`, `NODE_PATH` in `~/.bashrc`; il browser è Brave se c'è, oppure quello in `CHROME`):
+
+- `node tests/backend.test.js`: lo script su fogli simulati (diario, scheda Giorni, giorni stimati, condensazione).
+- `node tests/e2e.cjs [cartella-screenshot]`: l'app in Chromium collegata al vero Code.gs su fogli simulati, con la coda offline; con la cartella salva gli screenshot in tema chiaro e scuro.
+- La prova dell'integrazione con palestra e Turboanalisi sta nel repository health-app (`tests/integrazione.test.js`).
+
+Ad ogni rilascio incrementa `APP_VERSION` in `app.js` e `VERSION` in `sw.js`.

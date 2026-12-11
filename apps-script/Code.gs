@@ -5,6 +5,8 @@
  * (Estensioni > Apps Script) e pubblicato come applicazione web.
  * Tutte le richieste devono contenere il token salvato nelle proprietà
  * dello script (vedi setup()).
+ * Token, richieste, lock, backup e scrittura della scheda Giorni stanno in Comune.gs,
+ * il file comune alle tre app: nel progetto Apps Script vanno caricati tutti e due.
  */
 
 const SH = {
@@ -40,24 +42,6 @@ function isCreatina_(nome) {
 /* Setup                                                               */
 /* ------------------------------------------------------------------ */
 
-/** Genera il token di accesso (esegui una volta dall'editor). */
-function setup() {
-  const props = PropertiesService.getScriptProperties();
-  let token = props.getProperty('TOKEN');
-  if (!token) {
-    token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '').slice(0, 8);
-    props.setProperty('TOKEN', token);
-  }
-  Logger.log('TOKEN: ' + token);
-  return token;
-}
-
-/** Rigenera il token (invalida quello vecchio sul telefono). */
-function resetToken() {
-  PropertiesService.getScriptProperties().deleteProperty('TOKEN');
-  return setup();
-}
-
 /** Prova rapida dall'editor: deve stampare il numero di alimenti e ricette. */
 function test() {
   const b = bootstrap_();
@@ -83,9 +67,24 @@ function installaTrigger() {
     ', backupFoglio ogni domenica alle ' + BACKUP.ORA + '.');
 }
 
+/**
+ * Da eseguire dall'editor dopo l'installazione (o dopo un aggiornamento che aggiunge schede):
+ * crea o ricostruisce la scheda Giorni e installa i trigger. Rieseguirla non fa danni.
+ */
+function inizializza() {
+  const giorni = withLock_(ricostruisciGiorni_);
+  installaTrigger();
+  Logger.log('Scheda Giorni: ' + giorni + ' giorni.');
+  return { giorni: giorni };
+}
+
 /** Lanciata dal trigger notturno (o a mano): condensa i mesi chiusi, se ce ne sono. */
 function condensaMesi() {
-  const r = withLock_(() => condensa_(new Date(), false));
+  const r = withLock_(() => {
+    const c = condensa_(new Date(), false);
+    c.giorni = ricostruisciGiorni_(); // ogni mattina: prende anche le modifiche fatte a mano nel foglio
+    return c;
+  });
   Logger.log(r.mesi.length
     ? 'Condensati: ' + r.mesi.join(', ') + ' (' + r.righe + ' righe spostate in Archivio)'
     : 'Niente da condensare.');
@@ -104,73 +103,6 @@ const BACKUP = {
   PROP: 'BACKUP_CARTELLA_ID', // id della cartella, così resta valida anche se la sposti o la rinomini
 };
 
-/**
- * Lanciata dal trigger della domenica (o a mano): copia l'intero foglio nella cartella di backup
- * con la data nel nome e tiene solo le ultime BACKUP.TENERE copie.
- * Una copia rinominata a mano (es. "... - backup 2026-12-06 tienila") non viene mai cestinata.
- */
-function backupFoglio() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const cartella = cartellaBackup_(ss);
-  const nome = BACKUP.PREFISSO + Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
-  // Aspetta che finisca una scrittura in corso; se il foglio resta occupato copia lo stesso
-  const lock = LockService.getScriptLock();
-  let preso = false;
-  try { lock.waitLock(60000); preso = true; } catch (err) { /* meglio un backup che nessuno */ }
-  let copia;
-  try {
-    SpreadsheetApp.flush();
-    copia = DriveApp.getFileById(ss.getId()).makeCopy(nome, cartella);
-  } finally {
-    if (preso) lock.releaseLock();
-  }
-  const r = ruotaBackup_(cartella, copia, nome);
-  Logger.log('Backup creato: ' + nome + ' (' + copia.getUrl() + '). Copie tenute: ' + r.tenute +
-    (r.cestinate.length ? '; nel cestino: ' + r.cestinate.join(', ') : '') + '.');
-  return { nome, url: copia.getUrl(), cartella: cartella.getUrl(), tenute: r.tenute, cestinate: r.cestinate };
-}
-
-/** La cartella dei backup: quella salvata nelle proprietà, altrimenti la crea accanto al foglio. */
-function cartellaBackup_(ss) {
-  const props = PropertiesService.getScriptProperties();
-  const id = props.getProperty(BACKUP.PROP);
-  if (id) {
-    try {
-      const c = DriveApp.getFolderById(id);
-      if (!c.isTrashed()) return c;
-    } catch (err) { /* cartella cancellata: la ricrea */ }
-  }
-  const padri = DriveApp.getFileById(ss.getId()).getParents();
-  const padre = padri.hasNext() ? padri.next() : DriveApp.getRootFolder();
-  const uguali = padre.getFoldersByName(BACKUP.CARTELLA);
-  const c = uguali.hasNext() ? uguali.next() : padre.createFolder(BACKUP.CARTELLA);
-  props.setProperty(BACKUP.PROP, c.getId());
-  return c;
-}
-
-/**
- * Tiene le ultime BACKUP.TENERE copie (ordinate per data nel nome) e cestina le altre;
- * se lo stesso giorno c'era già un backup, quello vecchio va nel cestino.
- * Tocca solo i file dal nome esatto "PREFISSO aaaa-mm-gg".
- */
-function ruotaBackup_(cartella, copia, nome) {
-  const re = new RegExp('^' + BACKUP.PREFISSO.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\d{4}-\\d{2}-\\d{2}$');
-  const altre = [];
-  const it = cartella.getFilesByType(MimeType.GOOGLE_SHEETS);
-  while (it.hasNext()) {
-    const f = it.next();
-    if (f.getId() !== copia.getId() && re.test(f.getName())) altre.push(f);
-  }
-  const cestinate = [];
-  const via = f => { f.setTrashed(true); cestinate.push(f.getName()); };
-  altre.filter(f => f.getName() === nome).forEach(via);
-  altre.filter(f => f.getName() !== nome)
-    .sort((a, b) => (a.getName() < b.getName() ? 1 : -1))
-    .slice(BACKUP.TENERE - 1)
-    .forEach(via);
-  return { tenute: Math.min(altre.length - cestinate.length + 1, BACKUP.TENERE), cestinate };
-}
-
 /** Mostra cosa farebbe condensaMesi() senza scrivere nulla nel foglio. */
 function anteprimaCondensazione() {
   const r = condensa_(new Date(), true);
@@ -183,20 +115,6 @@ function anteprimaCondensazione() {
 /* ------------------------------------------------------------------ */
 /* Entry points                                                        */
 /* ------------------------------------------------------------------ */
-
-function doGet(e) {
-  return handle_((e && e.parameter) || {});
-}
-
-function doPost(e) {
-  let body = {};
-  try {
-    body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
-  } catch (err) {
-    return json_({ ok: false, error: 'JSON non valido' });
-  }
-  return handle_(body);
-}
 
 function handle_(req) {
   try {
@@ -251,54 +169,6 @@ function handle_(req) {
 /* Helpers                                                             */
 /* ------------------------------------------------------------------ */
 
-function ss_() {
-  return SpreadsheetApp.getActiveSpreadsheet();
-}
-
-function sheet_(name) {
-  const s = ss_().getSheetByName(name);
-  if (!s) throw new Error('Scheda mancante: ' + name);
-  return s;
-}
-
-function json_(obj) {
-  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
-}
-
-function checkToken_(token) {
-  const expected = PropertiesService.getScriptProperties().getProperty('TOKEN');
-  if (!expected) throw retry_('Token non configurato: esegui setup() nell\'editor Apps Script');
-  if (!token || String(token) !== expected) throw retry_('Token non valido');
-}
-
-/** Errore passeggero: l'app non scarta l'operazione, la riprova più tardi. */
-function retry_(msg) {
-  const err = new Error(msg);
-  err.retry = true;
-  return err;
-}
-
-function withLock_(fn) {
-  const lock = LockService.getScriptLock();
-  try {
-    lock.waitLock(20000);
-  } catch (err) {
-    throw retry_('Foglio occupato da un\'altra operazione: riprovo più tardi');
-  }
-  try {
-    return fn();
-  } finally {
-    SpreadsheetApp.flush();
-    lock.releaseLock();
-  }
-}
-
-function num_(v) {
-  if (v === '' || v === null || v === undefined) return 0;
-  const n = typeof v === 'number' ? v : Number(String(v).replace(',', '.'));
-  return isFinite(n) ? n : 0;
-}
-
 function round2_(n) {
   return Math.round(n * 100) / 100;
 }
@@ -306,16 +176,6 @@ function round2_(n) {
 /** Chiave per confrontare i nomi: come nell'app, maiuscole, spazi agli estremi e accenti non contano. */
 function key_(name) {
   return String(name || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
-}
-
-/**
- * Testo da scrivere in una cella: se comincia con = + - @ il foglio lo leggerebbe come formula
- * (per esempio un nome preso da Open Food Facts), quindi lo forzo a testo con l'apostrofo,
- * che non fa parte del valore e non si vede.
- */
-function txt_(v) {
-  const s = String(v === null || v === undefined ? '' : v).trim();
-  return /^[=+\-@]/.test(s) ? "'" + s : s;
 }
 
 /** Nome di un alimento o di una ricetta: obbligatorio e mai scambiabile per una formula. */
@@ -335,22 +195,6 @@ function oggi_(now) {
   now = now || new Date();
   const h = Number(Utilities.formatDate(now, TZ, 'HH'));
   return fmtDate_(h < INIZIO_GIORNO_H ? new Date(now.getTime() - 24 * 3600 * 1000) : now);
-}
-
-function parseDate_(s) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ''));
-  if (!m) throw new Error('Data non valida: ' + s);
-  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-}
-
-function cellDate_(v) {
-  if (v instanceof Date) return fmtDate_(v);
-  if (typeof v === 'string') {
-    const it = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(v.trim());
-    if (it) return it[3] + '-' + ('0' + it[2]).slice(-2) + '-' + ('0' + it[1]).slice(-2);
-    return v.trim();
-  }
-  return '';
 }
 
 function cellTime_(v) {
@@ -410,6 +254,9 @@ function compute_(food, qty) {
 }
 
 function bootstrap_() {
+  if (!ss_().getSheetByName(GIORNI.NOME)) {
+    try { withLock_(ricostruisciGiorni_); } catch (err) { console.error('Scheda Giorni non creata: ' + err); }
+  }
   const cat = catalog_();
   const imp = sheet_(SH.IMPOSTAZIONI);
   // obiettivi: uno per giorno della settimana (scheda Obiettivi), più quelli di oggi per le app vecchie
@@ -495,6 +342,7 @@ function setStimato_(date, stimato) {
   if (rows.length) imp.getRange(4, STIMA_COL, rows.length, 2).setValues(rows);
   // giorno di un mese già condensato: aggiorno la sua riga in Mesi
   if (mesiRows_().byKey[date.slice(0, 7)]) ricalcolaMese_(date.slice(0, 7));
+  aggiornaGiorni_([date]);
   const ctx = stimeCtx_();
   const entries = day_(date).map(e => [e.date, '', '', e.alimento, e.quantita]);
   const a = Boolean(autoStimati_(entries, ctx)[date]);
@@ -994,6 +842,7 @@ function add_(entries) {
     const start = last + 1;
     ensureRows_(sheet, start + rows.length - 1);
     sheet.getRange(start, 1, rows.length, DIARIO_COLS).setValues(rows);
+    aggiornaGiorni_(rows.map(r => fmtDate_(r[0])), cat);
   }
   return result;
 }
@@ -1054,6 +903,7 @@ function update_(req) {
   // pasto, alimento e unità sono testo: riscritti con txt_ non diventano mai formule
   sheet.getRange(rowNum, 3, 1, n).setValues([r.slice(2, 2 + n).map((v, i) => (i === 0 || i === 1 || i === 3 ? txt_(v) : v))]);
   if (archiviata) ricalcolaMese_(rowMonth_(r));
+  aggiornaGiorni_([cellDate_(r[0])]);
   return rowToEntry_(r);
 }
 
@@ -1087,7 +937,83 @@ function delete_(id) {
   if (!v) return false; // già eliminata
   v.sheet.deleteRow(v.rowNum);
   if (v.archiviata) ricalcolaMese_(rowMonth_(v.row));
+  aggiornaGiorni_([cellDate_(v.row[0])]);
   return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* Scheda Giorni: il riepilogo di ogni giorno (lo legge Turboanalisi)  */
+/* ------------------------------------------------------------------ */
+/*
+ * Una riga per ogni giorno del diario, dal più vecchio: totali di kcal e macro, se il giorno
+ * è stimato (stessa regola dell'app), grammi di creatina e numero di voci. È l'unica cosa che
+ * Turboanalisi legge di questo foglio, cercando le colonne per intestazione: le regole del diario
+ * restano qui. Si aggiorna a ogni modifica dall'app (solo i giorni toccati) e si ricostruisce
+ * per intero ogni mattina con la condensazione, così prende anche le modifiche fatte a mano.
+ */
+const GIORNI = {
+  NOME: 'Giorni',
+  HEAD: ['Data', 'Kcal', 'Proteine', 'Carboidrati', 'Lipidi', 'Stimato', 'Creatina (g)', 'Voci'],
+  LARGHEZZE: [110, 80, 80, 90, 80, 72, 90, 60],
+  formati: (s, n) => {
+    s.getRange(2, 2, n, 1).setNumberFormat('#,##0').setFontWeight('bold').setFontColor('#0969da');
+    s.getRange(2, 3, n, 3).setNumberFormat('#,##0.0');
+    s.getRange(2, 6, n, 1).setFontColor('#9a6700').setFontWeight('bold');
+    s.getRange(2, 7, n, 1).setNumberFormat('0.0;-0.0;');
+    s.getRange(2, 8, n, 1).setNumberFormat('0');
+  },
+};
+
+/** Totali per giorno di un insieme di righe del Diario o dell'Archivio: { 'yyyy-MM-dd': riga della scheda }. */
+function totaliGiorni_(rows, ctx) {
+  const auto = autoStimati_(rows, ctx);
+  const per = {};
+  rows.forEach(r => {
+    if (!String(r[3] || '').trim()) return;
+    const k = cellDate_(r[0]);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(k)) return;
+    const t = per[k] || (per[k] = { kcal: 0, p: 0, c: 0, l: 0, cr: 0, n: 0 });
+    t.kcal += num_(r[6]); t.p += num_(r[7]); t.c += num_(r[8]); t.l += num_(r[9]); t.n += 1;
+    if (isCreatina_(r[3])) t.cr += num_(r[4]);
+  });
+  const out = {};
+  Object.keys(per).forEach(k => {
+    const t = per[k];
+    out[k] = [parseDate_(k), round2_(t.kcal), round2_(t.p), round2_(t.c), round2_(t.l),
+      ctx.stimato(k, auto[k]) ? 'sì' : '', round2_(t.cr), t.n];
+  });
+  return out;
+}
+
+/** Ricostruisce l'intera scheda Giorni da Diario e Archivio (la crea se manca). */
+function ricostruisciGiorni_() {
+  const rows = senzaDoppioni_(diarioRows_().rows, archivioRows_().rows);
+  const per = totaliGiorni_(rows, stimeCtx_());
+  scriviGiorni_(Object.keys(per).sort().map(k => per[k]));
+  return Object.keys(per).length;
+}
+
+/**
+ * Aggiorna in Giorni solo i giorni indicati, ricalcolandoli dal Diario (e dall'Archivio se il loro mese
+ * è già condensato). Un giorno rimasto senza voci sparisce. cat: il catalogo, se già letto.
+ */
+function aggiornaGiorni_(dates, cat) {
+  const want = {};
+  (dates || []).forEach(k => { if (/^\d{4}-\d{2}-\d{2}$/.test(String(k || ''))) want[k] = true; });
+  const keys = Object.keys(want).sort();
+  if (!keys.length) return;
+  if (!ss_().getSheetByName(GIORNI.NOME)) { ricostruisciGiorni_(); return; }
+  let rows = diarioRows_().rows.filter(r => want[cellDate_(r[0])]);
+  const mesi = mesiRows_().byKey;
+  if (keys.some(k => mesi[k.slice(0, 7)])) {
+    rows = senzaDoppioni_(rows, archivioDal_(keys[0]).filter(r => want[cellDate_(r[0])]));
+  }
+  aggiornaRigheGiorni_(totaliGiorni_(rows, stimeCtx_(cat)), keys);
+}
+
+/** true se una delle categorie è Stime: cambia quali giorni sono stimati, la scheda Giorni va ricostruita. */
+function toccaStime_() {
+  return Array.prototype.some.call(arguments, c => key_(c) === STIME_CAT);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1420,17 +1346,6 @@ function condensa_(now, prova) {
   return res;
 }
 
-/** Raggruppa indici ordinati in blocchi contigui: [{ start, len }]. */
-function blocchi_(idx) {
-  const out = [];
-  idx.forEach(i => {
-    const last = out[out.length - 1];
-    if (last && last.start + last.len === i) last.len++;
-    else out.push({ start: i, len: 1 });
-  });
-  return out;
-}
-
 /**
  * Se ci sono mesi chiusi ancora nel Diario, li condensa subito (rete di sicurezza
  * se il trigger non è installato). Restituisce il Diario aggiornato.
@@ -1474,6 +1389,7 @@ function addFood_(f) {
     colonnaPasso_(s);
     s.getRange(target, PASSO_COL.Alimenti).setValue(passo);
   }
+  if (toccaStime_(row[9])) ricostruisciGiorni_(); // voci già nel diario con questo nome diventano stime
   return { nome: nome, qta: qta, unita: row[2], kcal: row[3], p: row[4], c: row[5], l: row[6],
     ins: row[7], sat: row[8], categoria: row[9], tipo: 'alimento', passo: passo };
 }
@@ -1515,6 +1431,7 @@ function updateFood_(nome, f) {
     if (v || s.getMaxColumns() >= PASSO_COL.Alimenti) s.getRange(rowNum, colonnaPasso_(s)).setValue(v === null ? '' : v);
   }
   const rinominate = nuovo !== cur.nome ? rinomina_(cur.nome, nuovo) : 0;
+  if (f.categoria !== undefined && key_(f.categoria) !== key_(old[9]) && toccaStime_(f.categoria, old[9])) ricostruisciGiorni_();
   SpreadsheetApp.flush();
   return { food: catalog_().byName[key_(nuovo)], vecchioNome: cur.nome, rinominate: rinominate };
 }
@@ -1680,6 +1597,7 @@ function deleteFood_(nome) {
       .map(x => x.nome);
   }
   const imp = togliDaImpostazioni_(k);
+  if (toccaStime_(f.categoria)) ricostruisciGiorni_();
   SpreadsheetApp.flush();
   return { nome: f.nome, tipo: f.tipo, ricette: ricette, preferiti: imp.preferiti, template: imp.template };
 }

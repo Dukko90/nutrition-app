@@ -1,24 +1,12 @@
 // Nutrition Panel - PWA collegata al foglio Google tramite Apps Script.
 // Nessuna dipendenza: tutto lo stato vive in localStorage e nel foglio.
-
-const $ = (s, el = document) => el.querySelector(s);
-const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+import { $, $$, pausa, creaStore, pad, dateStr, parseDate, addDays, esc, toast, conRotella, setupSheetDrag, setupKeyboard } from './comune.js';
 
 /* ------------------------------------------------------------------ */
 /* Storage                                                             */
 /* ------------------------------------------------------------------ */
 
-const store = {
-  get(key, fallback) {
-    try {
-      const v = localStorage.getItem('np:' + key);
-      return v === null ? fallback : JSON.parse(v);
-    } catch { return fallback; }
-  },
-  set(key, value) {
-    try { localStorage.setItem('np:' + key, JSON.stringify(value)); } catch { /* quota o modalità privata */ }
-  },
-};
+const store = creaStore('np:');
 
 /* ------------------------------------------------------------------ */
 /* Stato                                                               */
@@ -71,7 +59,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-12-11.5';
+const APP_VERSION = '2026-12-11.6';
 const DAY_START_H = 5; // il giorno del diario cambia alle 5 del mattino (vedi todayStr)
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
@@ -114,7 +102,6 @@ function indexFoods(foods) {
 /* Utilità                                                             */
 /* ------------------------------------------------------------------ */
 
-function pad(n) { return String(n).padStart(2, '0'); }
 /* Il giorno del diario cambia alle 5 del mattino, non a mezzanotte: prima delle 5 vale ancora il giorno prima.
    Stessa regola nello script (oggi_) e nella Dashboard del foglio (C2). Ora di inizio: DAY_START_H, in alto. */
 function todayStr() {
@@ -122,9 +109,6 @@ function todayStr() {
   if (d.getHours() < DAY_START_H) d.setDate(d.getDate() - 1);
   return dateStr(d);
 }
-function dateStr(d) { return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
-function parseDate(s) { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); }
-function addDays(s, n) { const d = parseDate(s); d.setDate(d.getDate() + n); return dateStr(d); }
 function nowTime() { const d = new Date(); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; }
 function norm(s) {
   return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
@@ -144,9 +128,6 @@ function fmt(n, dec = 0) {
 function fmtQ(n) { return (Number(n) || 0).toLocaleString('it-IT', { maximumFractionDigits: 2 }); }
 /** Numero scritto dall'utente, anche con la virgola. */
 function numIn(v) { const n = Number(String(v ?? '').trim().replace(',', '.')); return isFinite(n) ? n : 0; }
-function esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-}
 function monthName(k) {
   const s = new Date(Number(k.slice(0, 4)), Number(k.slice(5, 7)) - 1, 1).toLocaleDateString('it-IT', { month: 'long', year: 'numeric' });
   return s.charAt(0).toUpperCase() + s.slice(1);
@@ -336,53 +317,13 @@ function defaultMeal() {
   return state.pasti.includes(want) ? want : state.pasti[0];
 }
 
-let toastTimer, toastFade;
-/** Nasconde l'avviso con una rapida dissolvenza. */
-function hideToast() {
-  const t = $('#toast');
-  clearTimeout(toastTimer);
-  if (t.hidden) return;
-  t.classList.add('out');
-  clearTimeout(toastFade);
-  toastFade = setTimeout(() => { t.hidden = true; t.classList.remove('out'); }, 250);
-}
-function toast(msg, action) {
-  const t = $('#toast');
-  clearTimeout(toastFade);
-  t.classList.remove('out');
-  t.innerHTML = esc(msg) + (action ? ` <button>${esc(action.label)}</button>` : '');
-  t.hidden = false;
-  if (action) $('button', t).onclick = () => { hideToast(); action.fn(); };
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(hideToast, action ? 5000 : 2800);
-}
 
 /* ------------------------------------------------------------------ */
 /* API                                                                 */
 /* ------------------------------------------------------------------ */
 
-const pausa = ms => new Promise(r => { setTimeout(r, ms); });
 /** Aspetta che finiscano la lettura dal foglio e l'invio della coda già in corso. */
 async function attendi() { while (state.loading || state.syncing) await pausa(150); }
-
-/**
- * Pulsante che fa partire un aggiornamento: finché dura mostra una rotella e il testo "testo".
- * Resta così almeno mezzo secondo, perché si veda anche quando la risposta è immediata; altri tocchi non fanno nulla.
- */
-async function conRotella(btn, testo, fn) {
-  if (btn.classList.contains('busy')) return;
-  const prima = btn.textContent;
-  btn.classList.add('busy');
-  btn.setAttribute('aria-busy', 'true');
-  btn.textContent = testo;
-  try {
-    await Promise.all([fn(), pausa(500)]);
-  } finally {
-    btn.classList.remove('busy');
-    btn.removeAttribute('aria-busy');
-    btn.textContent = prima;
-  }
-}
 
 function configured() { return Boolean(state.cfg.url && state.cfg.token); }
 
@@ -1768,46 +1709,6 @@ function closeSheet(fromPop = false) {
   if (!fromPop && history.state && history.state.sheet) history.back();
 }
 
-/* Maniglia del pannello: trascinandola in basso il pannello segue il dito;
-   oltre un quarto dell'altezza (almeno 80 px) o con un gesto rapido si chiude, altrimenti torna su. */
-function setupSheetDrag() {
-  const sheet = $('#sheet'), grip = $('.sheet-grip', sheet), back = $('#backdrop');
-  let g = null;
-  const move = y => {
-    g.dy = Math.max(0, y - g.y0);
-    sheet.style.transform = g.dy ? `translateY(${g.dy}px)` : '';
-    back.style.opacity = String(Math.max(0, 1 - g.dy / g.h));
-  };
-  grip.addEventListener('pointerdown', e => {
-    if (e.button > 0) return;
-    e.preventDefault();
-    g = { y0: e.clientY, dy: 0, t0: performance.now(), h: sheet.offsetHeight || 1, id: e.pointerId };
-    try { grip.setPointerCapture(e.pointerId); } catch { /* niente */ }
-    sheet.style.transition = back.style.transition = 'none';
-  });
-  grip.addEventListener('pointermove', e => { if (g && e.pointerId === g.id) move(e.clientY); });
-  const end = e => {
-    if (!g || e.pointerId !== g.id) return;
-    const { dy, h, t0 } = g;
-    g = null;
-    const fast = dy > 30 && dy / Math.max(performance.now() - t0, 1) > 0.6; // px/ms
-    if (e.type === 'pointerup' && (dy > Math.max(80, h * 0.25) || fast)) {
-      sheet.style.transition = 'transform .18s ease-in';
-      back.style.transition = 'opacity .18s ease-in';
-      sheet.style.transform = 'translateY(100%)';
-      back.style.opacity = '0';
-      setTimeout(() => closeSheet(), 180);
-    } else {
-      sheet.style.transition = 'transform .15s ease-out';
-      back.style.transition = 'opacity .15s ease-out';
-      sheet.style.transform = '';
-      back.style.opacity = '';
-    }
-  };
-  grip.addEventListener('pointerup', end);
-  grip.addEventListener('pointercancel', end);
-}
-
 /* Aggiunta: ricerca alimento */
 function openAdd(pasto = defaultMeal(), presetQuery = '', onPick = null) {
   let meal = pasto;
@@ -2608,7 +2509,7 @@ function bind() {
     box: $('#tplList'), rowSel: '.entry.tpl', noStart: 'button', groupSel: '.tpl-group', emptySel: '.tpl-empty',
     onDrop: endTplDrag,
   });
-  setupSheetDrag();
+  setupSheetDrag(closeSheet);
   $('#prevDay').onclick = () => setDate(addDays(state.date, -1));
   $('#nextDay').onclick = () => setDate(addDays(state.date, 1));
   $('#dateLabel').onclick = () => setDate(todayStr());
@@ -2682,28 +2583,6 @@ function bind() {
     render();
     flush();
     loadDay(state.date);
-  });
-}
-
-/* Tastiera: su Chrome Android la lascio sovrapporre all'app (API VirtualKeyboard)
-   invece di far ridimensionare la finestra, che causava un lampo e uno scatto.
-   Lo spazio occupato arriva in CSS come env(keyboard-inset-height). */
-function setupKeyboard() {
-  const vk = navigator.virtualKeyboard;
-  if (!vk) return;
-  try { vk.overlaysContent = true; } catch { return; }
-  document.documentElement.classList.add('vk');
-  const sync = () => {
-    const h = vk.boundingRect ? vk.boundingRect.height : 0;
-    document.documentElement.style.setProperty('--kb', h + 'px');
-  };
-  vk.addEventListener('geometrychange', sync);
-  sync();
-  // i campi nelle Impostazioni stanno nel contenuto che scorre: li porto in vista
-  document.addEventListener('focusin', e => {
-    const el = e.target;
-    if (!el.matches || !el.matches('input, select, textarea') || el.closest('.sheet')) return;
-    setTimeout(() => el.scrollIntoView({ block: 'center', behavior: 'smooth' }), 350);
   });
 }
 
