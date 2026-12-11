@@ -71,7 +71,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-12-11.2';
+const APP_VERSION = '2026-12-11.3';
 const DAY_START_H = 5; // il giorno del diario cambia alle 5 del mattino (vedi todayStr)
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
@@ -215,11 +215,12 @@ const FONTI = {
   'carne e salumi': ['Carne e salumi', 'carne'],
   'pesce': ['Pesce', 'pesce'],
   'uova': ['Uova', 'uova'],
-  'integratori e barrette': ['Integratori e barrette', 'integr'],
+  'integratori e barrette': ['Integratori e barrette', 'latte'], // nel cerchio è la parte barrata dei Latticini
   'legumi': ['Legumi', 'legumi'],
   'cereali e pane': ['Cereali e pane', 'cereali'],
 };
 const FONTE_ALTRO = ['Altro', 'altro'];
+const FONTE_LATTE = 'Latticini', FONTE_INTEGR = 'Integratori e barrette';
 
 /**
  * Aggiunge ad acc { gruppo: grammi } le proteine di un alimento. Una ricetta si divide tra i suoi
@@ -249,9 +250,16 @@ function percentuali(vals) {
   return out;
 }
 
-/** Cerchio delle fonti proteiche. acc = { gruppo: grammi }; giorni = su quanti giorni fare la media. */
+/**
+ * Cerchio delle fonti proteiche. acc = { gruppo: grammi }; giorni = su quanti giorni fare la media.
+ * Integratori e barrette sono quasi sempre proteine del latte: stanno nei Latticini, nella parte barrata.
+ */
 function renderFonti(box, acc, giorni = 1, nota = '') {
-  const list = Object.entries(acc).sort((a, b) => (a[0] === 'Altro') - (b[0] === 'Altro') || b[1] - a[1]);
+  const integr = acc[FONTE_INTEGR] || 0;
+  const gruppi = { ...acc };
+  delete gruppi[FONTE_INTEGR];
+  if (integr > 0) gruppi[FONTE_LATTE] = (gruppi[FONTE_LATTE] || 0) + integr;
+  const list = Object.entries(gruppi).sort((a, b) => (a[0] === 'Altro') - (b[0] === 'Altro') || b[1] - a[1]);
   const tot = list.reduce((a, x) => a + x[1], 0);
   box.hidden = !(tot > 0) && !nota;
   if (box.hidden) return;
@@ -259,19 +267,34 @@ function renderFonti(box, acc, giorni = 1, nota = '') {
   if (!(tot > 0)) { box.innerHTML = head + foot; return; }
   const pct = percentuali(list.map(x => x[1]));
   const cls = label => (Object.values(FONTI).find(f => f[0] === label) || FONTE_ALTRO)[1];
-  const pt = i => (pct[i] ? pct[i] + '%' : '<1%').replace('<', '&lt;');
-  const C = 2 * Math.PI * 48, gap = list.length > 1 ? 2 : 0;
+  const pt = n => (n ? n + '%' : '&lt;1%');
+  // spicchi: [etichetta, grammi, percentuale, barrato]
+  const spicchi = [];
+  list.forEach(([label, g], i) => {
+    if (label !== FONTE_LATTE || !(integr > 0)) { spicchi.push([label, g, pct[i], false]); return; }
+    const pi = Math.min(Math.round(integr / tot * 100), pct[i]);
+    if (g - integr > 0.05) spicchi.push([label, g - integr, pct[i] - pi, false]);
+    spicchi.push([FONTE_INTEGR, integr, pi, true]);
+  });
+  const righe = list.map(([label, g], i) => {
+    const sub = label === FONTE_LATTE && spicchi.find(x => x[3]);
+    return `<div class="pl"><i class="pf-${cls(label)}"></i><span>${esc(label)}</span><small>${fmt(g / giorni)} g</small><b>${pt(pct[i])}</b></div>`
+      + (sub ? `<div class="pl sub"><i class="barrato"></i><span>di cui integratori</span><small>${fmt(sub[1] / giorni)} g</small><b>${pt(sub[2])}</b></div>` : '');
+  }).join('');
+  const C = 2 * Math.PI * 48, gap = spicchi.length > 1 ? 2 : 0;
+  const pat = 'barre-' + box.id; // un motivo per cerchio: uno in una vista nascosta non si vedrebbe nell'altra
   let at = 0;
-  const arcs = list.map(([label, g], i) => {
+  const arcs = spicchi.map(([label, g, p, barrato]) => {
     const len = g / tot * C;
-    const arc = `<circle cx="60" cy="60" r="48" class="pf pf-${cls(label)}" stroke-dasharray="${Math.max(len - gap, 0.5)} ${C}" stroke-dashoffset="${-at}"><title>${esc(label)}: ${pt(i)}</title></circle>`;
+    const arc = `<circle cx="60" cy="60" r="48" class="pf ${barrato ? 'pf-barre" style="stroke:url(#' + pat + ')' : 'pf-' + cls(label)}" stroke-dasharray="${Math.max(len - gap, 0.5)} ${C}" stroke-dashoffset="${-at}"><title>${esc(label)}: ${pt(p)}</title></circle>`;
     at += len;
     return arc;
   }).join('');
+  const defs = `<defs><pattern id="${pat}" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" class="pat-fondo"/><rect width="2" height="5" class="pat-riga"/></pattern></defs>`;
   box.innerHTML = `${head}<div class="prot-body">
-    <div class="ring-wrap prot-ring"><svg viewBox="0 0 120 120" class="ring" aria-hidden="true">${arcs}</svg>
+    <div class="ring-wrap prot-ring"><svg viewBox="0 0 120 120" class="ring" aria-hidden="true">${defs}${arcs}</svg>
       <div class="ring-text"><div class="ring-kcal">${fmt(tot / giorni)} g</div><div class="ring-sub">${giorni > 1 ? 'al giorno' : 'proteine'}</div></div></div>
-    <div class="prot-legend">${list.map(([label, g], i) => `<div class="pl"><i class="pf-${cls(label)}"></i><span>${esc(label)}</span><small>${fmt(g / giorni)} g</small><b>${pt(i)}</b></div>`).join('')}</div>
+    <div class="prot-legend">${righe}</div>
   </div>${foot}`;
 }
 
