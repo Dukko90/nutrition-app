@@ -115,6 +115,7 @@ class Sheet {
     }
     if (r < 1 || c < 1 || nr < 1 || nc < 1) throw new Error(`intervallo non valido ${r},${c},${nr},${nc}`);
     if (r + nr - 1 > this.maxRows) throw new Error('fuori griglia: riga ' + (r + nr - 1) + ' di ' + this.maxRows + ' in ' + this.name);
+    if (c + nc - 1 > this.maxCols) throw new Error('fuori griglia: colonna ' + (c + nc - 1) + ' di ' + this.maxCols + ' in ' + this.name);
     return new Range(this, r, c, nr, nc);
   }
   getDataRange() { return this.getRange(1, 1, Math.max(1, this.getLastRow()), Math.max(1, this.getLastColumn())); }
