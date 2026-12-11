@@ -71,7 +71,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-12-11.4';
+const APP_VERSION = '2026-12-11.5';
 const DAY_START_H = 5; // il giorno del diario cambia alle 5 del mattino (vedi todayStr)
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
@@ -290,7 +290,7 @@ function renderFonti(box, acc, giorni = 1, nota = '') {
     at += len;
     return arc;
   }).join('');
-  const defs = `<defs><pattern id="${pat}" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" class="pat-fondo"/><rect width="2" height="5" class="pat-riga"/></pattern></defs>`;
+  const defs = `<defs><pattern id="${pat}" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" class="pat-fondo"/><rect width="1.2" height="5" class="pat-riga"/></pattern></defs>`;
   box.innerHTML = `${head}<div class="prot-body">
     <div class="ring-wrap prot-ring"><svg viewBox="0 0 120 120" class="ring" aria-hidden="true">${defs}${arcs}</svg>
       <div class="ring-text"><div class="ring-kcal">${fmt(tot / giorni)} g</div><div class="ring-sub">${giorni > 1 ? 'al giorno' : 'proteine'}</div></div></div>
