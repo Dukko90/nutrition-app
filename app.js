@@ -59,7 +59,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-12-11.6';
+const APP_VERSION = '2026-12-11.7';
 const DAY_START_H = 5; // il giorno del diario cambia alle 5 del mattino (vedi todayStr)
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
@@ -119,15 +119,17 @@ function uid() {
   return (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 }
 function r1(n) { return Math.round((n || 0) * 10) / 10; }
-/** Arrotonda una quantità al centesimo (i passi possono essere 0,25). */
+/** Arrotonda una quantità al centesimo (i passi possono essere 0.25). */
 function rq(n) { return Math.round((n || 0) * 100) / 100; }
+/** Numeri sempre col punto decimale e la virgola delle migliaia (1,234.5); le date restano in italiano. */
+const NUM_LOCALE = 'en-US';
 function fmt(n, dec = 0) {
-  return (n || 0).toLocaleString('it-IT', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+  return (n || 0).toLocaleString(NUM_LOCALE, { minimumFractionDigits: dec, maximumFractionDigits: dec });
 }
-/** Quantità senza decimali inutili: 100, 1,5, 0,25. */
-function fmtQ(n) { return (Number(n) || 0).toLocaleString('it-IT', { maximumFractionDigits: 2 }); }
-/** Numero scritto dall'utente, anche con la virgola. */
-function numIn(v) { const n = Number(String(v ?? '').trim().replace(',', '.')); return isFinite(n) ? n : 0; }
+/** Quantità senza decimali inutili: 100, 1.5, 0.25, 1,200. */
+function fmtQ(n) { return (Number(n) || 0).toLocaleString(NUM_LOCALE, { maximumFractionDigits: 2 }); }
+/** Numero scritto dall'utente: punto decimale e virgole delle migliaia (1,250.5); una virgola da sola vale come decimale (tastiere italiane). */
+function numIn(v) { const n = Number((s => /^-?\d{1,3}(,\d{3})+(\.\d*)?$/.test(s) ? s.replace(/,/g, '') : s.replace(',', '.'))(String(v ?? '').trim())); return isFinite(n) ? n : 0; }
 function monthName(k) {
   const s = new Date(Number(k.slice(0, 4)), Number(k.slice(5, 7)) - 1, 1).toLocaleDateString('it-IT', { month: 'long', year: 'numeric' });
   return s.charAt(0).toUpperCase() + s.slice(1);
