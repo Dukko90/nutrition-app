@@ -539,3 +539,20 @@ input[type=search]::-webkit-search-cancel-button {
 .pl small { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .pl b { min-width: 36px; text-align: right; font-variant-numeric: tabular-nums; }
 .prot-note { margin: 10px 0 0; }
+
+/* Pulsanti che aggiornano: si abbassano al tocco e mostrano una rotella finché lavorano (11/12/2026) */
+.btn { transition: transform .1s ease, filter .1s ease; touch-action: manipulation; }
+.btn:active { transform: scale(.97); filter: brightness(.92); }
+.btn.busy { pointer-events: none; opacity: .75; }
+.btn.busy::before {
+  content: ""; display: inline-block; width: 14px; height: 14px; margin-right: 8px; vertical-align: -2px;
+  border: 2px solid currentColor; border-top-color: transparent; border-radius: 50%;
+  animation: rotella .8s linear infinite;
+}
+@keyframes rotella { to { transform: rotate(360deg); } }
+
+/* Collegamento al foglio nascosto: voce discreta in fondo alle Impostazioni */
+.cfg-open {
+  display: block; margin: 4px auto 12px; padding: 10px 16px; border: 0; background: none;
+  color: var(--muted); font-size: 13px; text-decoration: underline; text-underline-offset: 3px;
+}

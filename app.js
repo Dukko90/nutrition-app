@@ -71,7 +71,7 @@ function goalStatusText(v, g) {
   return '';
 }
 
-const APP_VERSION = '2026-12-11.1';
+const APP_VERSION = '2026-12-11.2';
 const DAY_START_H = 5; // il giorno del diario cambia alle 5 del mattino (vedi todayStr)
 const DEFAULT_PASTI = ['Stabili', 'Colazione', 'Pasto 1', 'Pasto 2', 'Varie', 'Bonus'];
 
@@ -337,6 +337,29 @@ function toast(msg, action) {
 /* ------------------------------------------------------------------ */
 /* API                                                                 */
 /* ------------------------------------------------------------------ */
+
+const pausa = ms => new Promise(r => { setTimeout(r, ms); });
+/** Aspetta che finiscano la lettura dal foglio e l'invio della coda già in corso. */
+async function attendi() { while (state.loading || state.syncing) await pausa(150); }
+
+/**
+ * Pulsante che fa partire un aggiornamento: finché dura mostra una rotella e il testo "testo".
+ * Resta così almeno mezzo secondo, perché si veda anche quando la risposta è immediata; altri tocchi non fanno nulla.
+ */
+async function conRotella(btn, testo, fn) {
+  if (btn.classList.contains('busy')) return;
+  const prima = btn.textContent;
+  btn.classList.add('busy');
+  btn.setAttribute('aria-busy', 'true');
+  btn.textContent = testo;
+  try {
+    await Promise.all([fn(), pausa(500)]);
+  } finally {
+    btn.classList.remove('busy');
+    btn.removeAttribute('aria-busy');
+    btn.textContent = prima;
+  }
+}
 
 function configured() { return Boolean(state.cfg.url && state.cfg.token); }
 
@@ -614,12 +637,14 @@ async function loadDay(date, retry = true) {
   try {
     const data = await api('day', { date });
     // nel frattempo una modifica di quel giorno è stata confermata: la risposta può essere vecchia
-    if ((dayRev[date] || 0) !== rev) { if (retry) await loadDay(date, false); return; }
+    if ((dayRev[date] || 0) !== rev) { return retry ? loadDay(date, false) : true; }
     state.days[date] = data.entries;
     store.set('days', trimDays(state.days));
     if (date === state.date) render();
+    return true;
   } catch (err) {
     if (err instanceof ServerError) toast(err.message);
+    return err;
   }
 }
 
@@ -1407,14 +1432,40 @@ async function renderHistory() {
   }
 }
 
+/*
+ * Collegamento (URL e token): una volta collegati il riquadro resta nascosto, così non si tocca per errore.
+ * Lo apre "Modifica collegamento", in fondo alle Impostazioni; se l'app non è collegata è in cima, già aperto.
+ */
+let cfgAperto = false;
+function drawCfg() {
+  const card = $('#cfgCard'), btn = $('#cfgOpen'), ok = configured();
+  if (!cfgAperto) {
+    if (!ok && card.previousElementSibling) $('#view-settings').prepend(card);
+    if (ok && btn.nextElementSibling !== card) btn.after(card);
+  }
+  card.hidden = ok && !cfgAperto;
+  btn.hidden = !ok;
+  btn.textContent = cfgAperto ? 'Chiudi senza salvare' : '✎ Modifica collegamento';
+}
+function toggleCfg() {
+  cfgAperto = !cfgAperto;
+  $('#cfgUrl').value = state.cfg.url;
+  $('#cfgToken').value = state.cfg.token;
+  $('#cfgStatus').textContent = '';
+  drawCfg();
+  if (cfgAperto) $('#cfgCard').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
 function renderSettings() {
+  drawCfg();
   $('#cfgUrl').value = state.cfg.url;
   $('#cfgToken').value = state.cfg.token;
   renderGoals(true);
   const at = store.get('catalogAt', 0);
-  $('#cfgStatus').textContent = configured()
+  if (!configured()) $('#cfgStatus').textContent = 'Inserisci URL e token per collegare il foglio.';
+  $('#catalogInfo').textContent = configured()
     ? `${state.foods.length} voci in catalogo${at ? ', aggiornato ' + new Date(at).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' }) : ''}.`
-    : 'Inserisci URL e token per collegare il foglio.';
+    : '';
   renderTemplate();
   updateSyncDot();
   $('#appVersion').textContent = APP_VERSION;
@@ -1524,6 +1575,7 @@ async function saveGoals() {
 
 function switchView(v) {
   state.view = v;
+  cfgAperto = false;
   ['day', 'history', 'book', 'settings'].forEach(x => { $('#view-' + x).hidden = x !== v; });
   $$('.tabbar button').forEach(b => b.classList.toggle('on', b.dataset.view === v));
   $('#fab').hidden = v !== 'day';
@@ -2552,7 +2604,9 @@ function bind() {
     };
   });
 
-  $('#cfgSave').onclick = async () => {
+  $('#cfgOpen').onclick = toggleCfg;
+  $('#cfgSave').onclick = e => conRotella(e.currentTarget, 'Collego…', async () => {
+    cfgAperto = true; // resta in vista finché il collegamento non riesce
     state.cfg = { url: $('#cfgUrl').value.trim(), token: $('#cfgToken').value.trim() };
     store.set('cfg', state.cfg);
     $('#cfgStatus').textContent = 'Provo il collegamento…';
@@ -2563,11 +2617,13 @@ function bind() {
       await loadDay(state.date);
       flush();
       renderSettings();
+      cfgAperto = false;
+      drawCfg();
     } catch (err) {
       $('#cfgStatus').textContent = 'Errore: ' + err.message;
     }
-  };
-  $('#cfgRefresh').onclick = async () => { await loadCatalog(true); renderSettings(); };
+  });
+  $('#cfgRefresh').onclick = e => conRotella(e.currentTarget, 'Aggiorno…', async () => { await loadCatalog(true); renderSettings(); });
   $('#goalsSave').onclick = () => saveGoals();
   $('#goalDays').onclick = e => { const b = e.target.closest('button'); if (b) selectGoalDay(Number(b.dataset.i)); };
   $('#goalWeek').onclick = e => { const b = e.target.closest('button'); if (b) selectGoalDay(Number(b.dataset.i)); };
@@ -2581,7 +2637,14 @@ function bind() {
     toast(`Copiato su ${b.textContent.toLowerCase()}: tocca Salva obiettivi per confermare`);
   };
   $$('.goals input').forEach(inp => inp.addEventListener('input', () => { readGoalInputs(); renderGoalWeek(); }));
-  $('#syncNow').onclick = () => { flush(); loadDay(state.date); };
+  $('#syncNow').onclick = e => conRotella(e.currentTarget, 'Sincronizzo…', async () => {
+    if (!configured()) { toast('Prima collega lo script'); return; }
+    await flush();
+    await attendi();
+    const esito = await loadDay(state.date);
+    if (esito === true && !state.outbox.length) toast('Sincronizzato con il foglio');
+    else if (esito !== true && !(esito instanceof ServerError)) toast('Non riesco a collegarmi al foglio: riprova quando c\'è rete');
+  });
   $('#tplAdd').onclick = () => openAdd(defaultMeal(), '', addToTemplate);
   $('#tplFromDay').onclick = () => templateFromDay(state.date);
   $('#tplPasti').onclick = () => openPasti();

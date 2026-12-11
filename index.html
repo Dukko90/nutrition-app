@@ -76,7 +76,7 @@
 
     <!-- IMPOSTAZIONI -->
     <section class="view" id="view-settings" hidden>
-      <div class="card">
+      <div class="card" id="cfgCard">
         <h2>Collegamento</h2>
         <label class="field">URL dello script
           <input id="cfgUrl" type="url" inputmode="url" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off">
@@ -84,10 +84,7 @@
         <label class="field">Token
           <input id="cfgToken" type="password" autocomplete="off" placeholder="Token generato da setup()">
         </label>
-        <div class="row-btns">
-          <button class="btn" id="cfgSave">Salva e prova</button>
-          <button class="btn ghost" id="cfgRefresh">Aggiorna catalogo</button>
-        </div>
+        <button class="btn" id="cfgSave">Salva e prova</button>
         <p class="muted" id="cfgStatus"></p>
       </div>
       <div class="card">
@@ -120,8 +117,13 @@
       <div class="card">
         <h2>Sincronizzazione</h2>
         <p class="muted" id="queueInfo"></p>
-        <button class="btn ghost" id="syncNow">Sincronizza ora</button>
+        <p class="muted" id="catalogInfo"></p>
+        <div class="row-btns">
+          <button class="btn ghost" id="syncNow">Sincronizza ora</button>
+          <button class="btn ghost" id="cfgRefresh">Aggiorna catalogo</button>
+        </div>
       </div>
+      <button class="cfg-open" id="cfgOpen" type="button" hidden>✎ Modifica collegamento</button>
       <p class="muted center small">Nutrition Panel · versione <span id="appVersion"></span> · i dati restano nel tuo Google Sheet</p>
     </section>
   </main>

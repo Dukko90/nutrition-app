@@ -51,7 +51,7 @@ Repo → **Settings → Pages** → *Source*: **Deploy from a branch**, branch `
 ### 3. Sul telefono
 
 1. Apri l'indirizzo con Firefox o Chrome.
-2. Nella schermata **Impostazioni** incolla URL dello script e token → **Salva e prova**.
+2. Nella schermata **Impostazioni** incolla URL dello script e token → **Salva e prova**. Da lì in poi il riquadro resta nascosto: per cambiarli, **✎ Modifica collegamento** in fondo alle Impostazioni.
 3. Menu del browser → **Aggiungi alla schermata principale** (Firefox) o **Aggiungi a schermata Home** / "Installa app" (Chrome).
 
 ## Uso
